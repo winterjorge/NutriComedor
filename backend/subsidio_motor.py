@@ -7,8 +7,8 @@ Objetivo: COM-59A: helpers de negocio del modelo autogestionado:
             por el subsidio del mes (política: el víver ya lo pagó el municipio). Con
             tope acumulado: si las líneas del detalle superan el stock subvencionado del
             mes, el excedente se paga a precio de mercado y se marca 'subsidio_agotado'.
-          * precio_venta_vigente(): precio único vigente por tipo de comensal
-            (estabilidad de precio; el historial queda en precios_venta).
+          * precio_venta_vigente(): precio vigente por tipo de comensal con prioridad
+            por comedor (COM-106) y fallback al precio global/distrital.
           * margen_semanal_objetivo(): parámetro MARGEN_SEMANAL_OBJETIVO (default 0.15).
 Historial:
 COM-59A v1: versión original. Supuestos documentados: sin ledger de consumo (el stock
@@ -25,17 +25,27 @@ COM-71:
           greedy debe asumir disponible al costear una semana nueva.
       La matemática de gramos por línea replica la del reporte COM-69 (equivalencias
       uso->gramos con fallback estándar) para que costo y reporte coincidan.
-COM-74 (este archivo):
+COM-74:
     * consumo_subsidio_a_la_fecha(): consumo REAL de subsidio hasta una fecha de corte
       (días de planes VIGENTE/REEMPLAZADA con (fecha_referencia + dia − 1) < corte),
       deduplicando por día calendario (si una semana fue reemplazada a mitad de semana,
       ese día cuenta una sola vez: prioriza el plan VIGENTE). Usa los comensales
       guardados por día (comensales_cocinera, fuente_comensales) con fallback a
       total_comensales para planes antiguos.
-    * stock_remanente_a_la_fecha(): max(0, stock_mes - consumo_a_la_fecha), para que
-      el costeo del día *d* use el stock disponible ese día *d*.
-Uso: Importado por routers/subsidio.py, ml/greedy_search.py y reportes.
-Referencia: tickets COM-59 / COM-71 / COM-74 (solo trazabilidad).
+    * stock_remanente_a_la_fecha(): max(0, stock_mes - consumo_a_la_fecha), para que el
+      costeo del día *d* use el stock disponible ese día *d*.
+COM-106 Parte 1 (este archivo): PRECIO DE VENTA POR COMEDOR, RETROCOMPATIBLE.
+    * precio_venta_vigente() acepta `comedor_id=None` (kwarg aditivo). Cadena de
+      resolución: (1) precio propio del comedor si existe columna y fila; (2) precio
+      global/distrital (comedor_id IS NULL); (3) parámetro legacy PRECIO_*.
+    * DEFENSIVO: si la columna comedor_id aún no existe (migración no aplicada), el
+      comportamiento es EXACTAMENTE el legacy de COM-59A (última fila por tipo), de
+      modo que este archivo puede desplegarse antes o después de la migración sin
+      romper nada. Todos los callers actuales (greedy, reportes, router) siguen
+      llamando con dos argumentos y obtienen el precio global, como antes.
+Uso: Importado por routers/subsidio.py, routers/precios_venta.py, ml/greedy_search.py
+     y reportes.
+Referencia: tickets COM-59 / COM-71 / COM-74 / COM-106 (solo trazabilidad).
 """
 from datetime import date, timedelta   # COM-74: timedelta para consumo_subsidio_a_la_fecha
 from precios_insumos import gramos_por_unidad_estandar
@@ -379,24 +389,58 @@ def costo_con_subsidio(cur, comedor_id: int, fecha, detalle_insumos: list,
 
 
 # ==========================================
-# PRECIO DE VENTA VIGENTE (estabilidad de precio)
+# PRECIO DE VENTA VIGENTE (COM-59A + COM-106: prioridad por comedor)
 # ==========================================
-def precio_venta_vigente(cur, tipo_comensal: str, fecha=None) -> float:
+def precio_venta_vigente(cur, tipo_comensal: str, fecha=None, comedor_id=None) -> float:
     """
-    COM-59A: precio único vigente para el tipo de comensal: la fila con mayor
-    vigente_desde que no sea futura. Si no existe, fallback a los parámetros legacy
-    PRECIO_SOCIAL/PRECIO_AFILIADO/PRECIO_NORMAL (trazabilidad de la migración).
+    COM-59A + COM-106 Parte 1: precio vigente para el tipo de comensal.
+    Cadena de resolución (COM-106):
+      1) Si se provee `comedor_id` y la columna existe: la fila más reciente no futura
+         con ese comedor_id (precio propio del comedor).
+      2) Precio global/distrital por defecto: la fila más reciente no futura con
+         comedor_id IS NULL. Si la columna aún no existe (migración pendiente), se usa
+         la última fila por tipo, exactamente como en COM-59A (retrocompatible).
+      3) Fallback a los parámetros legacy PRECIO_SOCIAL/PRECIO_AFILIADO/PRECIO_NORMAL.
+    El kwarg `comedor_id` es ADITIVO: todos los callers actuales que pasan dos
+    argumentos siguen obteniendo el precio global, sin cambio de comportamiento.
     """
     momento = fecha or date.today()
-    cur.execute("""
-        SELECT precio FROM precios_venta
-        WHERE tipo_comensal = %s AND vigente_desde <= %s
-        ORDER BY vigente_desde DESC
-        LIMIT 1;
-    """, (tipo_comensal, momento))
+    # COM-106: detección defensiva de la columna para poder desplegar antes de migrar.
+    tiene_comedor = 'comedor_id' in _columnas(cur, 'precios_venta')
+
+    # 1) Precio propio del comedor (solo si hay columna y se pidió un comedor).
+    if tiene_comedor and comedor_id is not None:
+        cur.execute("""
+            SELECT precio FROM precios_venta
+            WHERE tipo_comensal = %s AND comedor_id = %s AND vigente_desde <= %s
+            ORDER BY vigente_desde DESC
+            LIMIT 1;
+        """, (tipo_comensal, comedor_id, momento))
+        fila = cur.fetchone()
+        if fila:
+            return float(fila['precio'])
+
+    # 2) Precio global/distrital (comedor_id IS NULL) o legacy si no hay columna.
+    if tiene_comedor:
+        cur.execute("""
+            SELECT precio FROM precios_venta
+            WHERE tipo_comensal = %s AND comedor_id IS NULL AND vigente_desde <= %s
+            ORDER BY vigente_desde DESC
+            LIMIT 1;
+        """, (tipo_comensal, momento))
+    else:
+        # COM-59A (trazabilidad): consulta original sin filtro de comedor.
+        cur.execute("""
+            SELECT precio FROM precios_venta
+            WHERE tipo_comensal = %s AND vigente_desde <= %s
+            ORDER BY vigente_desde DESC
+            LIMIT 1;
+        """, (tipo_comensal, momento))
     fila = cur.fetchone()
     if fila:
         return float(fila['precio'])
+
+    # 3) Fallback legacy a parametros_sistema (trazabilidad de la migración COM-59A).
     clave = {'Social': 'PRECIO_SOCIAL', 'Afiliado': 'PRECIO_AFILIADO', 'Normal': 'PRECIO_NORMAL'}.get(tipo_comensal)
     if clave:
         cur.execute("SELECT valor FROM parametros_sistema WHERE clave = %s;", (clave,))

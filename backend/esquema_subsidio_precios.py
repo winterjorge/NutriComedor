@@ -11,14 +11,20 @@ Objetivo: COM-59A: esquema del modelo de negocio del comedor autogestionado:
           4) Módulos de vista `subsidio` y `precios_venta` con permisos por rol.
 Historial:
  - COM-59A v1: versión original (subsidio sin comedor_id).
- - COM-59A v2 (este archivo): el subsidio es POR COMEDOR (lo recibe cada OSB de su
-   municipalidad y lo configura su directiva): se agrega `comedor_id` NOT NULL y la
-   unicidad pasa a (anio, mes, comedor_id, ingrediente_id). Migración idempotente para
-   volúmenes donde la v1 ya creó la tabla: ALTER ADD COLUMN IF NOT EXISTS + reconstrucción
-   de la restricción única + SET NOT NULL condicional (solo si no hay filas NULL).
+ - COM-59A v2: el subsidio es POR COMEDOR (lo recibe cada OSB de su municipalidad y lo
+   configura su directiva): se agrega `comedor_id` NOT NULL y la unicidad pasa a
+   (anio, mes, comedor_id, ingrediente_id). Migración idempotente para volúmenes donde
+   la v1 ya creó la tabla: ALTER ADD COLUMN IF NOT EXISTS + reconstrucción de la
+   restricción única + SET NOT NULL condicional (solo si no hay filas NULL).
+ - COM-106 Parte 2 (este archivo): cablea la migración de precios por comedor
+   (esquema_precios_comedor.aplicar) al final de aplicar_esquema_subsidio_precios, de
+   modo que db_bootstrap la ejecute en cada arranque sin intervención manual. La
+   migración es idempotente y no altera filas existentes (quedan como precio global).
 Uso: Importado por db_bootstrap.py; `aplicar_esquema_subsidio_precios(cur)` es idempotente.
-Referencia: tickets COM-59 / HU de autogestión (solo trazabilidad).
+Referencia: tickets COM-59 / COM-106 / HU de autogestión (solo trazabilidad).
 """
+# COM-106: migración de precios por comedor, cableada al bootstrap (idempotente).
+from esquema_precios_comedor import aplicar as aplicar_precios_comedor
 
 # ==========================================
 # DDL: Subsidio mensual de víveres (mes calendario, por comedor)
@@ -146,9 +152,10 @@ ON CONFLICT (rol_id, modulo_id) DO NOTHING;
 
 def aplicar_esquema_subsidio_precios(cur):
     """
-    COM-59A v2: aplica DDL + migración v1->v2 + seeds idempotentes del modelo de
-    subsidio y precios. Retorna tupla de auditoría (tabla_subsidio, columna_comedor,
-    tabla_precios, precios_sembrados, parametro_margen, modulos, permisos).
+    COM-59A v2 + COM-106: aplica DDL + migración v1->v2 + seeds idempotentes del modelo
+    de subsidio y precios, y al final la migración de precios por comedor (COM-106).
+    Retorna tupla de auditoría (tabla_subsidio, columna_comedor, tabla_precios,
+    precios_sembrados, parametro_margen, modulos, permisos). La firma NO cambia.
     """
     cur.execute(DDL_SUBSIDIO_MENSUAL)
     # COM-59A v2: si la tabla ya existía (v1 sin comedor_id), la migración la completa
@@ -169,6 +176,10 @@ def aplicar_esquema_subsidio_precios(cur):
     modulos = cur.rowcount or 0
     cur.execute(SEED_PERMISOS_SUBSIDIO_PRECIOS)
     permisos = cur.rowcount or 0
+
+    # COM-106 Parte 2: migración idempotente de precios por comedor (columna nullable).
+    # No altera filas existentes: siguen siendo el precio global heredado.
+    aplicar_precios_comedor(cur)
 
     cur.execute("""
         SELECT COUNT(*) AS n FROM information_schema.tables

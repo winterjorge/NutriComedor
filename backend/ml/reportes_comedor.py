@@ -1,30 +1,21 @@
 """
 ml/reportes_comedor.py
 Objetivo: COM-77: motor de los 5 REPORTES OPERATIVOS del comedor (Directiva/Tesorero):
-  A) estado_resultados(): ingresos reales POS (raciones por tipo x precio vigente y
-     caja recaudada) vs ingresos proyectados (recoleccion_proyectada), costo ejecutado
-     (costo_total post-subsidio) + valorización del subsidio consumido, margen
-     ejecutado vs proyectado y comparación contra MARGEN_SEMANAL_OBJETIVO.
-  B) consumo_subsidio(): stock mensual en gramos vs consumo real a la fecha
-     (consumo_subsidio_a_la_fecha COM-74) + comprometido futuro
-     (consumo_planes_vigentes_mes), semáforo OK/POR_AGOTAR/AGOTADO (umbrales COM-69)
-     y FECHA ESTIMADA DE QUIEBRE por insumo (hoy + restante / consumo diario planificado).
-  C) inteligencia_compras(): por planificación, fecha_compra (COM-75 v2), fuente de
-     precio usada, ahorro IA = (precio promedio 30d previo - precio usado) x gramos
-     para ítems PREDICHO/SCRAPER_DIA, y comparativo costo usado vs costo a precio
-     promedio del mes.
-  D) merma_demanda(): por día, proyectado IA/parámetro (comensales_total) vs atendido
-     real (padron_diario), merma = cocinado - atendido, precisión y sesgo acumulado.
-  E) semaforo_nutricional(): promedios mensuales por ración de Fe/Prot/Kcal vs metas
-     parametrizables (META_* sembradas por esquema_reportes_avanzados) y % de días con
-     receta del cluster Anti-Anemia vs cuota mensual (KMEANS_CUOTA_CLUSTER_FEO x semanas).
+  A) estado_resultados(): ingresos reales POS vs proyectados, costo ejecutado +
+     valorización del subsidio consumido, margen ejecutado vs proyectado y objetivo.
+  B) consumo_subsidio(): stock vs consumo real + comprometido, semáforo y fecha de quiebre.
+  C) inteligencia_compras(): fecha_compra, fuente de precio, ahorro IA y comparativo.
+  D) merma_demanda(): proyectado vs atendido real, precisión y sesgo.
+  E) semaforo_nutricional(): promedios Fe/Prot/Kcal vs metas y cuota Anti-Anemia.
 Fuentes: presupuesto_semanal, planificacion_dia, padron_diario, precios_venta,
 historial_precios, subsidio_motor, recetas_clusters (modelo activo).
 Supuesto documentado: padron_diario no tiene comedor_id (piloto monocomedor); las
 ventas reales se atribuyen al comedor consultado y se informa en cada payload.
-Uso: Importado por routers/reportes_avanzados.py (COM-77) y, en COM-78, por el
-drill-down municipal (mismas funciones con comedor_id focalizado).
-Referencia: ticket COM-77 (solo trazabilidad).
+COM-106 Parte 3 (este archivo): estado_resultados valoriza los ingresos reales con la
+tarifa de venta PROPIA del comedor consultado (precio_venta_vigente con comedor_id),
+en lugar de la tarifa global. Sin precio propio hereda la global (COM-106 Parte 1).
+Uso: Importado por routers/reportes_avanzados.py (COM-77) y drill-down municipal (COM-78).
+Referencia: ticket COM-77 / COM-106 (solo trazabilidad).
 """
 from datetime import date, timedelta
 
@@ -41,9 +32,7 @@ from subsidio_motor import (
     margen_semanal_objetivo,
 )
 
-# COM-77: umbrales de semáforo de subsidio (coherentes con COM-69)
 UMBRAL_POR_AGOTAR = 90.0
-# COM-77: fuentes de precio que cuentan como "inteligencia" (dato real del día o IA)
 FUENTES_INTELIGENCIA = ('PREDICHO', 'SCRAPER_DIA')
 
 
@@ -59,7 +48,6 @@ def _iso(v):
 
 
 def _meta_params(cur):
-    """COM-77: metas nutricionales por ración y cuota anti-anemia (parametrizables)."""
     cur.execute("""
         SELECT clave, valor FROM parametros_sistema
         WHERE clave IN ('META_HIERRO_RACION_MG', 'META_PROTEINA_RACION_G',
@@ -77,19 +65,13 @@ def _meta_params(cur):
 def _equivalencias(cur):
     cur.execute("""
         SELECT ingrediente_id, insumo_id, unidad_uso_id, gramos_por_unidad_uso
-        FROM ingredientes_equivalencias
-        WHERE estado_activo = TRUE;
+        FROM ingredientes_equivalencias WHERE estado_activo = TRUE;
     """)
     return {(r['ingrediente_id'], r['insumo_id'], r['unidad_uso_id']):
             float(r['gramos_por_unidad_uso']) for r in cur.fetchall()}
 
 
 def _dias_efectivos(cur, comedor_id, f_ini, f_fin):
-    """
-    COM-77: días de cocina efectivos del comedor en el rango, deduplicados por fecha
-    (si una semana fue reemplazada a mitad de semana, prioriza el plan VIGENTE, mismo
-    criterio que consumo_subsidio_a_la_fecha COM-74).
-    """
     cur.execute("""
         SELECT ps.id AS plan_id, ps.estado, ps.fecha_referencia,
                pd.dia, pd.dia_nombre, pd.receta_id, pd.nombre_receta,
@@ -106,8 +88,7 @@ def _dias_efectivos(cur, comedor_id, f_ini, f_fin):
           AND (ps.fecha_referencia + (pd.dia - 1)) BETWEEN %s AND %s
         ORDER BY fecha_dia, (ps.estado = 'VIGENTE') DESC, ps.id DESC;
     """, (comedor_id, f_ini, f_fin))
-    vistos = set()
-    out = []
+    vistos, out = set(), []
     for r in cur.fetchall():
         if r['fecha_dia'] in vistos:
             continue
@@ -117,15 +98,11 @@ def _dias_efectivos(cur, comedor_id, f_ini, f_fin):
 
 
 def _ventas_por_dia(cur, f_ini, f_fin):
-    """COM-77: atención real del POS por día y tipo (padron_diario, sin comedor_id)."""
     cur.execute("""
         SELECT fecha, tipo_comensal_venta AS tipo,
-               SUM(raciones)::int AS raciones,
-               SUM(monto_pagado) AS monto
-        FROM padron_diario
-        WHERE fecha BETWEEN %s AND %s
-        GROUP BY fecha, tipo_comensal_venta
-        ORDER BY fecha;
+               SUM(raciones)::int AS raciones, SUM(monto_pagado) AS monto
+        FROM padron_diario WHERE fecha BETWEEN %s AND %s
+        GROUP BY fecha, tipo_comensal_venta ORDER BY fecha;
     """, (f_ini, f_fin))
     out = {}
     for r in cur.fetchall():
@@ -137,7 +114,6 @@ def _ventas_por_dia(cur, f_ini, f_fin):
 
 
 def _insumo_de_linea(cur, eq_map, ing_id, unidad_uso_id):
-    """Insumo vinculado por equivalencia activa (misma regla que lista de compras)."""
     cands = [(ins_id, g) for (i_id, ins_id, uu_id), g in eq_map.items()
              if i_id == ing_id and uu_id == unidad_uso_id]
     if cands:
@@ -153,11 +129,6 @@ def _insumo_de_linea(cur, eq_map, ing_id, unidad_uso_id):
 
 
 def _gramos_semana_plan(cur, plan_id, eq_map):
-    """
-    COM-77: gramos requeridos por ingrediente en la SEMANA completa del plan
-    (réplica de la agregación de lista de compras, sin split de subsidio).
-    Retorna lista de {ingrediente_id, insumo_id, gramos}.
-    """
     cur.execute("""
         SELECT pd.receta_id, pd.total_comensales,
                COALESCE(NULLIF(ra.raciones, 0), 4) AS raciones
@@ -171,8 +142,7 @@ def _gramos_semana_plan(cur, plan_id, eq_map):
         cur.execute("""
             SELECT ri.ingrediente_id, ri.cantidad_requerida,
                    ri.unidad_medida_id AS unidad_uso_id,
-                   um.abreviatura, um.tipo_magnitud, um.factor_a_base,
-                   ing.peso_estimado_g
+                   um.abreviatura, um.tipo_magnitud, um.factor_a_base, ing.peso_estimado_g
             FROM receta_ingrediente ri
             JOIN unidades_medida um ON um.id = ri.unidad_medida_id
             JOIN ingredientes ing ON ing.id = ri.ingrediente_id
@@ -222,13 +192,16 @@ def estado_resultados(cur, comedor_id, anio, mes):
     f_fin = (f_ini + timedelta(days=32)).replace(day=1) - timedelta(days=1)
     dias = _dias_efectivos(cur, comedor_id, f_ini, f_fin)
     ventas = _ventas_por_dia(cur, f_ini, f_fin)
-    precios_tipo = {t: precio_venta_vigente(cur, t) for t in ('Social', 'Afiliado', 'Normal', 'Cocinera')}
+    # COM-106 Parte 3: tarifa PROPIA del comedor consultado (o global heredada).
+    # COM-77 (trazabilidad): antes se usaba la tarifa global para todos los comedores:
+    #   precios_tipo = {t: precio_venta_vigente(cur, t) for t in (...)}
+    precios_tipo = {t: precio_venta_vigente(cur, t, comedor_id=comedor_id)
+                    for t in ('Social', 'Afiliado', 'Normal', 'Cocinera')}
 
     ingreso_proyectado = sum(float(d['recoleccion_proyectada'] or 0) for d in dias)
     costo_proyectado = sum(float(d['costo_total'] or 0) for d in dias)
-    costo_ejecutado = costo_proyectado  # el costo del plan es el costo cocinado (post-subsidio)
+    costo_ejecutado = costo_proyectado
 
-    # Ingresos reales: raciones POS por tipo x precio vigente + caja recaudada
     raciones_tipo = {t: 0 for t in precios_tipo}
     caja = 0.0
     for fecha, v in ventas.items():
@@ -237,12 +210,10 @@ def estado_resultados(cur, comedor_id, anio, mes):
             raciones_tipo[t] = raciones_tipo.get(t, 0) + n
     ingreso_real_tarifa = sum(raciones_tipo.get(t, 0) * p for t, p in precios_tipo.items())
 
-    # Valorización del subsidio consumido en el mes (gramos x ppg de hoy)
     cons_fin = consumo_subsidio_a_la_fecha(cur, comedor_id, f_fin + timedelta(days=1))
     cons_ini = consumo_subsidio_a_la_fecha(cur, comedor_id, f_ini)
     ppg_ing = precios_por_gramo_por_ingrediente(cur, date.today(), fallback_ultima_fecha=True) or {}
-    valor_subsidio = 0.0
-    detalle_subsidio = []
+    valor_subsidio, detalle_subsidio = 0.0, []
     for ing_id, g in cons_fin.items():
         g_mes = float(g) - float(cons_ini.get(ing_id, 0.0) or 0.0)
         if g_mes <= 0:
@@ -258,7 +229,6 @@ def estado_resultados(cur, comedor_id, anio, mes):
     margen_pct = (margen_ejecutado / costo_ejecutado * 100.0) if costo_ejecutado > 0 else None
     objetivo_pct = margen_semanal_objetivo(cur) * 100.0
 
-    # Desglose semanal (por plan)
     semanas = {}
     for d in dias:
         s = semanas.setdefault(d['plan_id'], {
@@ -285,10 +255,11 @@ def estado_resultados(cur, comedor_id, anio, mes):
 
     return {
         'reporte': 'estado_resultados',
-        'comedor_id': comedor_id,
-        'anio': anio, 'mes': mes,
+        'comedor_id': comedor_id, 'anio': anio, 'mes': mes,
         'generado_el': date.today().isoformat(),
         'nota_padron': 'Las ventas reales provienen del POS (padron_diario), que en el piloto no discrimina comedor.',
+        # COM-106 Parte 3: tarifas usadas para valorizar (auditoría por comedor).
+        'precios_venta_usados': precios_tipo,
         'totales': {
             'dias_cocinados': len(dias),
             'raciones_reales_por_tipo': raciones_tipo,
@@ -311,7 +282,7 @@ def estado_resultados(cur, comedor_id, anio, mes):
 
 
 # ==========================================
-# B) TABLERO DE CONSUMO DE SUBSIDIO (QUIEBRE DE STOCK)
+# B) TABLERO DE CONSUMO DE SUBSIDIO
 # ==========================================
 def consumo_subsidio(cur, comedor_id, anio, mes):
     hoy = date.today()
@@ -329,7 +300,6 @@ def consumo_subsidio(cur, comedor_id, anio, mes):
     """, (comedor_id, anio, mes))
     lineas_db = cur.fetchall()
 
-    # Consumo diario promedio planificado restante (menús VIGENTE futuros del mes)
     f_ini = date(anio, mes, 1)
     f_fin = (f_ini + timedelta(days=32)).replace(day=1) - timedelta(days=1)
     dias_futuros = [d for d in _dias_efectivos(cur, comedor_id, max(hoy, f_ini), f_fin)
@@ -353,22 +323,16 @@ def consumo_subsidio(cur, comedor_id, anio, mes):
             estado = 'POR_AGOTAR'
         else:
             estado = 'OK'
-        # Fecha estimada de quiebre: restante / consumo diario planificado
         consumo_diario = (g_fut / n_dias_futuros) if n_dias_futuros > 0 else 0.0
         fecha_quiebre = None
         if estado in ('OK', 'POR_AGOTAR') and consumo_diario > 0 and restante > 0:
             fecha_quiebre = (hoy + timedelta(days=int(restante // consumo_diario))).isoformat()
         lineas.append({
-            'ingrediente_id': ing_id,
-            'ingrediente': l['ingrediente'],
-            'cantidad_recibida': float(l['cantidad_recibida']),
-            'unidad_abrev': l['unidad_abrev'],
-            'gramos_stock': _r2(g_stock),
-            'gramos_consumo_real': _r2(g_real),
-            'gramos_comprometido_futuro': _r2(g_fut),
-            'gramos_restante': _r2(restante),
-            'pct_uso': pct,
-            'estado': estado,
+            'ingrediente_id': ing_id, 'ingrediente': l['ingrediente'],
+            'cantidad_recibida': float(l['cantidad_recibida']), 'unidad_abrev': l['unidad_abrev'],
+            'gramos_stock': _r2(g_stock), 'gramos_consumo_real': _r2(g_real),
+            'gramos_comprometido_futuro': _r2(g_fut), 'gramos_restante': _r2(restante),
+            'pct_uso': pct, 'estado': estado,
             'consumo_diario_planificado': _r2(consumo_diario),
             'fecha_estimada_quiebre': fecha_quiebre,
         })
@@ -389,7 +353,7 @@ def consumo_subsidio(cur, comedor_id, anio, mes):
 
 
 # ==========================================
-# C) INTELIGENCIA DE COMPRAS (AHORRO POR IA)
+# C) INTELIGENCIA DE COMPRAS
 # ==========================================
 def inteligencia_compras(cur, comedor_id, anio, mes):
     f_ini = date(anio, mes, 1)
@@ -399,9 +363,7 @@ def inteligencia_compras(cur, comedor_id, anio, mes):
     eq_map = _equivalencias(cur)
 
     planes = []
-    tot_ahorro_ia = 0.0
-    tot_costo_usado = 0.0
-    tot_costo_prom_mes = 0.0
+    tot_ahorro_ia = tot_costo_usado = tot_costo_prom_mes = 0.0
     fuentes_global = {}
     for pid in plan_ids:
         cur.execute("SELECT fecha_referencia FROM presupuesto_semanal WHERE id = %s;", (pid,))
@@ -414,27 +376,21 @@ def inteligencia_compras(cur, comedor_id, anio, mes):
         unidades = _unidades_de_insumos(cur, insumo_ids)
         mapa = precios_por_gramo_por_insumo(cur, fecha_compra, fallback_ultima_fecha=True,
                                             insumo_ids=insumo_ids or None) or {}
-        # Promedios históricos: 30d previos a la compra y promedio del mes
         cur.execute("""
-            SELECT insumo_id, AVG(precio_prom) AS prom30
-            FROM historial_precios
+            SELECT insumo_id, AVG(precio_prom) AS prom30 FROM historial_precios
             WHERE fecha BETWEEN %s AND %s AND precio_prom IS NOT NULL AND precio_prom > 0
             GROUP BY insumo_id;
         """, (fecha_compra - timedelta(days=30), fecha_compra - timedelta(days=1)))
         prom30 = {r['insumo_id']: float(r['prom30']) for r in cur.fetchall()}
         cur.execute("""
-            SELECT insumo_id, AVG(precio_prom) AS prommes
-            FROM historial_precios
+            SELECT insumo_id, AVG(precio_prom) AS prommes FROM historial_precios
             WHERE fecha BETWEEN %s AND %s AND precio_prom IS NOT NULL AND precio_prom > 0
             GROUP BY insumo_id;
         """, (f_ini, f_fin))
         prommes = {r['insumo_id']: float(r['prommes']) for r in cur.fetchall()}
 
-        costo_usado = 0.0
-        costo_prom_mes = 0.0
-        ahorro_plan = 0.0
-        fuentes_plan = {}
-        top_ahorros = []
+        costo_usado = costo_prom_mes = ahorro_plan = 0.0
+        fuentes_plan, top_ahorros = {}, []
         for l in lineas:
             ins_id = l['insumo_id']
             if not ins_id or ins_id not in unidades:
@@ -454,20 +410,13 @@ def inteligencia_compras(cur, comedor_id, anio, mes):
             if opc['fuente'] in FUENTES_INTELIGENCIA and ins_id in prom30:
                 ahorro = ((prom30[ins_id] / g_compra) - ppg_usado) * l['gramos']
                 ahorro_plan += ahorro
-                top_ahorros.append({
-                    'insumo': unidades[ins_id]['nombre'],
-                    'fuente': opc['fuente'],
-                    'ahorro': _r2(ahorro),
-                })
+                top_ahorros.append({'insumo': unidades[ins_id]['nombre'],
+                                    'fuente': opc['fuente'], 'ahorro': _r2(ahorro)})
         top_ahorros.sort(key=lambda x: x['ahorro'] or 0, reverse=True)
         planes.append({
-            'plan_id': pid,
-            'semana': _iso(fref),
-            'fecha_compra': _iso(fecha_compra),
-            'costo_usado': _r2(costo_usado),
-            'costo_promedio_mes': _r2(costo_prom_mes),
-            'ahorro_ia': _r2(ahorro_plan),
-            'items_por_fuente': fuentes_plan,
+            'plan_id': pid, 'semana': _iso(fref), 'fecha_compra': _iso(fecha_compra),
+            'costo_usado': _r2(costo_usado), 'costo_promedio_mes': _r2(costo_prom_mes),
+            'ahorro_ia': _r2(ahorro_plan), 'items_por_fuente': fuentes_plan,
             'top_ahorros': top_ahorros[:3],
         })
         tot_ahorro_ia += ahorro_plan
@@ -481,10 +430,8 @@ def inteligencia_compras(cur, comedor_id, anio, mes):
         'criterio': ('Ahorro IA = (precio promedio 30d previo a la fecha de compra - precio usado) '
                      'x gramos, solo para ítems con fuente PREDICHO o SCRAPER_DIA (COM-75 v2).'),
         'totales': {
-            'planes_evaluados': len(planes),
-            'ahorro_ia': _r2(tot_ahorro_ia),
-            'costo_usado': _r2(tot_costo_usado),
-            'costo_a_promedio_mes': _r2(tot_costo_prom_mes),
+            'planes_evaluados': len(planes), 'ahorro_ia': _r2(tot_ahorro_ia),
+            'costo_usado': _r2(tot_costo_usado), 'costo_a_promedio_mes': _r2(tot_costo_prom_mes),
             'diferencia_usado_vs_prommes': _r2(tot_costo_usado - tot_costo_prom_mes),
             'items_por_fuente': fuentes_global,
         },
@@ -503,10 +450,7 @@ def merma_demanda(cur, comedor_id, anio, mes):
 
     filas = []
     sum_proj = sum_real = sum_merma = 0
-    precisions = []
-    sesgo = 0.0
-    dias_con_ia = 0
-    sin_registro = 0
+    precisions, sesgo, dias_con_ia, sin_registro = [], 0.0, 0, 0
     for d in dias:
         v = ventas.get(d['fecha_dia'])
         proyectado = int(d['total_comensales'] or 0)
@@ -514,12 +458,10 @@ def merma_demanda(cur, comedor_id, anio, mes):
             dias_con_ia += 1
         if not v:
             sin_registro += 1
-            filas.append({
-                'fecha': _iso(d['fecha_dia']), 'dia_nombre': d['dia_nombre'],
-                'proyectado': proyectado, 'atendido_real': None,
-                'merma': None, 'precision': None, 'fuente': d.get('fuente_comensales'),
-                'estado': 'SIN_REGISTRO_POS',
-            })
+            filas.append({'fecha': _iso(d['fecha_dia']), 'dia_nombre': d['dia_nombre'],
+                          'proyectado': proyectado, 'atendido_real': None, 'merma': None,
+                          'precision': None, 'fuente': d.get('fuente_comensales'),
+                          'estado': 'SIN_REGISTRO_POS'})
             continue
         real = v['raciones']
         merma = proyectado - real
@@ -530,14 +472,10 @@ def merma_demanda(cur, comedor_id, anio, mes):
         sesgo += merma
         if precision is not None:
             precisions.append(precision)
-        filas.append({
-            'fecha': _iso(d['fecha_dia']), 'dia_nombre': d['dia_nombre'],
-            'proyectado': proyectado, 'atendido_real': real,
-            'merma': merma,
-            'precision': round(precision * 100, 1) if precision is not None else None,
-            'fuente': d.get('fuente_comensales'),
-            'estado': 'OK',
-        })
+        filas.append({'fecha': _iso(d['fecha_dia']), 'dia_nombre': d['dia_nombre'],
+                      'proyectado': proyectado, 'atendido_real': real, 'merma': merma,
+                      'precision': round(precision * 100, 1) if precision is not None else None,
+                      'fuente': d.get('fuente_comensales'), 'estado': 'OK'})
     precision_prom = (sum(precisions) / len(precisions) * 100) if precisions else None
     return {
         'reporte': 'merma_demanda',
@@ -548,10 +486,8 @@ def merma_demanda(cur, comedor_id, anio, mes):
             'dias_planificados': len(dias),
             'dias_con_registro_pos': len(dias) - sin_registro,
             'dias_sin_registro_pos': sin_registro,
-            'raciones_proyectadas': sum_proj,
-            'raciones_reales': sum_real,
-            'merma_total': sum_merma,
-            'precision_promedio_pct': _r2(precision_prom),
+            'raciones_proyectadas': sum_proj, 'raciones_reales': sum_real,
+            'merma_total': sum_merma, 'precision_promedio_pct': _r2(precision_prom),
             'sesgo_acumulado': sesgo,
             'interpretacion_sesgo': ('La IA sobrestima la demanda (sobre-producción)' if sesgo > 0
                                      else 'La IA subestima la demanda (falta de raciones)' if sesgo < 0
@@ -581,7 +517,6 @@ def semaforo_nutricional(cur, comedor_id, anio, mes):
     dias = _dias_efectivos(cur, comedor_id, f_ini, f_fin)
     metas = _meta_params(cur)
 
-    # Mapping receta -> cluster del modelo activo (prefijo Anti-Anemia, COM-60)
     cur.execute("SELECT id FROM kmeans_modelos WHERE activo = TRUE ORDER BY id DESC LIMIT 1;")
     mrow = cur.fetchone()
     mapa_anemia = {}
@@ -622,13 +557,10 @@ def semaforo_nutricional(cur, comedor_id, anio, mes):
             'semaforo': 'OK' if dias_anemia >= cuota_mes else ('EN_RIESGO' if dias_anemia >= cuota_mes * 0.75 else 'CRITICO'),
         },
         'dias': [
-            {
-                'fecha': _iso(d['fecha_dia']), 'dia_nombre': d['dia_nombre'],
-                'receta': d['nombre_receta'],
-                'hierro_mg_racion': _r2(d['hierro_mg_racion']),
-                'proteina_g_racion': _r2(d['proteina_g_racion']),
-                'energia_kcal_racion': _r2(d['energia_kcal_racion']),
-                'es_anti_anemia': bool(mapa_anemia.get(d['receta_id'], '').startswith('Anti-Anemia')),
-            } for d in dias
+            {'fecha': _iso(d['fecha_dia']), 'dia_nombre': d['dia_nombre'], 'receta': d['nombre_receta'],
+             'hierro_mg_racion': _r2(d['hierro_mg_racion']), 'proteina_g_racion': _r2(d['proteina_g_racion']),
+             'energia_kcal_racion': _r2(d['energia_kcal_racion']),
+             'es_anti_anemia': bool(mapa_anemia.get(d['receta_id'], '').startswith('Anti-Anemia'))}
+            for d in dias
         ],
     }
