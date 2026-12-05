@@ -1294,4 +1294,38 @@ export const api = {
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al generar cobertura y focalización'));
         return response.json();
     },
+
+        // ==========================================
+    // COM-108c: MONITOREO MUNICIPAL EJECUTIVO (tres niveles + alertas)
+    // Esperado = planificación VIGENTE del día; KPIs gerenciales, sin métricas técnicas.
+    // ==========================================
+    getMonitoreoZonas: async (usuarioSolicitanteId, fecha = null) => {
+        const qs = new URLSearchParams({ usuario_solicitante_id: String(usuarioSolicitanteId) });
+        if (fecha) qs.append('fecha', fecha);
+        const response = await fetch(`${API_BASE}/monitoreo/zonas?${qs.toString()}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener el monitoreo por zonas'));
+        return response.json();
+    },
+    getMonitoreoZonaDetalle: async (usuarioSolicitanteId, zonaId, fecha = null) => {
+        const qs = new URLSearchParams({ usuario_solicitante_id: String(usuarioSolicitanteId) });
+        if (fecha) qs.append('fecha', fecha);
+        const response = await fetch(`${API_BASE}/monitoreo/zonas/${zonaId}?${qs.toString()}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener el detalle de la zona'));
+        return response.json();
+    },
+    getMonitoreoComedorDia: async (usuarioSolicitanteId, comedorId, fecha = null) => {
+        const qs = new URLSearchParams({ usuario_solicitante_id: String(usuarioSolicitanteId) });
+        if (fecha) qs.append('fecha', fecha);
+        const response = await fetch(`${API_BASE}/monitoreo/comedores/${comedorId}/dia?${qs.toString()}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener el día del comedor'));
+        return response.json();
+    },
+    getMonitoreoAlertas: async (usuarioSolicitanteId, fecha = null) => {
+        const qs = new URLSearchParams({ usuario_solicitante_id: String(usuarioSolicitanteId) });
+        if (fecha) qs.append('fecha', fecha);
+        const response = await fetch(`${API_BASE}/monitoreo/alertas?${qs.toString()}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener las alertas del día'));
+        return response.json();
+    },
+    
 };
