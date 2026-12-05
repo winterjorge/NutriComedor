@@ -14,6 +14,7 @@ Historial:
 Uso: Importar en routers/comedores.py para validar payloads y estructurar respuestas.
 Referencia: tickets COM-21 / COM-27 / COM-44 (solo trazabilidad).
 """
+
 from pydantic import BaseModel
 from typing import Optional
 
@@ -40,6 +41,7 @@ class ComedorBase(BaseModel):
     Los FK son obligatorios; los textos (cache de nombres) son opcionales porque
     el router los resuelve desde las tablas `departamentos`/`provincias`/`distritos`.
     """
+
     nombre: str
     # COM-44: FK de la cascada (fuente de verdad de la ubicación)
     departamento_id: int
@@ -48,17 +50,19 @@ class ComedorBase(BaseModel):
     # Opcionales descriptivos
     zona: Optional[str] = None
     direccion: Optional[str] = None
-    link_ubicacion: Optional[str] = None       # URL de mapa (Google Maps / GeoURI)
-    fecha_fundacion: Optional[str] = None      # ISO YYYY-MM-DD
+    link_ubicacion: Optional[str] = None  # URL de mapa (Google Maps / GeoURI)
+    fecha_fundacion: Optional[str] = None  # ISO YYYY-MM-DD
 
 
 class ComedorCreate(ComedorBase):
     """Alta de comedor. Solo lo ejecuta el Administrador del Sistema."""
+
     usuario_solicitante_id: int
 
 
 class ComedorUpdate(BaseModel):
     """Actualización parcial de comedor (todos los campos opcionales)."""
+
     nombre: Optional[str] = None
     # COM-44: FK opcionales; si cambian, el router resuelve los textos de nuevo.
     departamento_id: Optional[int] = None
@@ -92,6 +96,7 @@ class ComedorResponse(BaseModel):
 
 class AsociarUsuarioInput(BaseModel):
     """Asocia un usuario existente a un comedor con un rol inicial."""
+
     usuario_id: int
     rol: str = "Operador"
     usuario_solicitante_id: int
@@ -99,12 +104,14 @@ class AsociarUsuarioInput(BaseModel):
 
 class CambiarEstadoUsuarioComedorInput(BaseModel):
     """Activa/desactiva a un usuario dentro de un comedor específico (COM-21)."""
+
     estado_activo: bool
     usuario_solicitante_id: int
 
 
 class UsuarioComedorResponse(BaseModel):
     """Vista de un usuario dentro de un comedor, con su estado y rol."""
+
     id: int
     usuario_id: int
     nombres: str

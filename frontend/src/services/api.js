@@ -688,6 +688,37 @@ export const api = {
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener municipalidades'));
         return response.json();
     },
+
+    // ==========================================
+    // COM-108a: CATÁLOGO DE ZONAS POR DISTRITO (subrutas de /comedores)
+    // ==========================================
+    getZonas: async (distritoId = null) => {
+        const qs = new URLSearchParams();
+        if (distritoId !== null && distritoId !== undefined) qs.append('distrito_id', String(distritoId));
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        const response = await fetch(`${API_BASE}/comedores/zonas${suffix}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener las zonas'));
+        return response.json();
+    },
+    createZona: async (data) => {
+        const response = await fetch(`${API_BASE}/comedores/zonas`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+        });
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al crear la zona'));
+        return response.json();
+    },
+    updateZona: async (zonaId, data) => {
+        const response = await fetch(`${API_BASE}/comedores/zonas/${zonaId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+        });
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al actualizar la zona'));
+        return response.json();
+    },
+    
     // ==========================================
     // CLUSTERING K-MEANS DEL RECETARIO (COM-5 / COM-5 v4)
     // ==========================================
