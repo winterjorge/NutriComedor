@@ -22,6 +22,9 @@ un paso posterior del bootstrap); en el siguiente arranque converge igual.
 Referencia: tickets COM-27 / COM-108a (solo trazabilidad).
 """
 
+# COM-108b: migración del padrón por comedor + parámetros de monitoreo.
+from esquema_monitoreo import aplicar as aplicar_esquema_monitoreo
+
 # =========================================================================
 # DDL: Catálogo de departamentos del Perú
 # =========================================================================
@@ -167,3 +170,5 @@ def aplicar_esquema_ubicaciones(cur):
     cur.execute(DDL_COMEDORES_ZONA_FK)
     for sentencia in BACKFILL_ZONAS:
         cur.execute(sentencia)
+    # COM-108b: padrón por comedor + backfill + parámetros de monitoreo.
+    aplicar_esquema_monitoreo(cur)
