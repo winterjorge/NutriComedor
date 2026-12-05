@@ -887,17 +887,32 @@ export const api = {
         return response.json();
     },
     // ==========================================
-    // PRECIOS DE VENTA (COM-59A) — exclusivo Admin de Sistemas
+    // PRECIOS DE VENTA (COM-59A + COM-106) — global: Admin de Sistemas;
+    // precio propio de comedor: Admin de Sistemas o admin/directivo del comedor.
     // ==========================================
-    getPreciosVentaVigentes: async () => {
-        const response = await fetch(`${API_BASE}/precios-venta/vigentes`);
+    // COM-106: comedorId opcional; sin él devuelve el precio global (legacy POS/motores).
+    getPreciosVentaVigentes: async (comedorId = null) => {
+        const qs = new URLSearchParams();
+        if (comedorId !== null && comedorId !== undefined) qs.append('comedor_id', String(comedorId));
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        const response = await fetch(`${API_BASE}/precios-venta/vigentes${suffix}`);
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener los precios vigentes'));
+        return response.json();
+    },
+    // COM-106: precio + ORIGEN (comedor/global/legacy) por tipo para un comedor.
+    getResolucionPreciosVenta: async (comedorId, usuarioSolicitanteId) => {
+        const qs = new URLSearchParams({ usuario_solicitante_id: String(usuarioSolicitanteId) });
+        if (comedorId !== null && comedorId !== undefined) qs.append('comedor_id', String(comedorId));
+        const response = await fetch(`${API_BASE}/precios-venta/resolucion?${qs.toString()}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al resolver los precios por comedor'));
         return response.json();
     },
     getHistorialPreciosVenta: async (params = {}) => {
         const qs = new URLSearchParams();
         if (params.usuario_solicitante_id) qs.append('usuario_solicitante_id', params.usuario_solicitante_id);
         if (params.tipo_comensal) qs.append('tipo_comensal', params.tipo_comensal);
+        // COM-106: filtro opcional por comedor (NULL = global + todos).
+        if (params.comedor_id !== null && params.comedor_id !== undefined) qs.append('comedor_id', params.comedor_id);
         const response = await fetch(`${API_BASE}/precios-venta/historial?${qs.toString()}`);
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener el historial de precios'));
         return response.json();
