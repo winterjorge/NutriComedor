@@ -1,41 +1,37 @@
 /**
  * components/monitoreo/MonitoreoMunicipalView.jsx
- * Objetivo: COM-108c: monitoreo MUNICIPAL EJECUTIVO de tres niveles, diseñado para
- * usuarios gerenciales (no técnicos): tarjetas de números grandes, barras de
- * progreso, semáforos y alertas en lenguaje natural con acción sugerida.
- * Niveles:
- *   1) Zonas del distrito: tarjetas por zona (peor semáforo primero) para decidir
- *      a qué zona priorizar la supervisión de hoy.
- *   2) Comedores de la zona: tabla ordenada por criticidad para decidir a qué
- *      comedor llamar o visitar.
- *   3) Día del comedor: KPIs + barra de avance vs PLAN VIGENTE + menú del día +
- *      alertas con acción + desglose por tipo + últimas atenciones.
- * Decisiones de diseño acordadas con el usuario:
+ * Objetivo: COM-108c + COM-110: monitoreo MUNICIPAL EJECUTIVO de tres niveles para
+ * usuarios gerenciales: tarjetas de números grandes, barras de progreso, semáforos
+ * y alertas en lenguaje natural con acción sugerida.
+ * COM-110 (este archivo): navegación por SELECTORES en lugar de solo drill-down:
+ *   * Selector de ZONA: "Todas las zonas" (vista general por defecto) o una zona.
+ *   * Selector de COMEDOR: habilitado al elegir zona; "Todos" o un comedor específico.
+ *   * Por defecto (sin zona) muestra los gráficos generales del distrito.
+ *   * Se RETIRA el botón/modal "Configurar zonas": esa gestión vive ahora en la
+ *     pestaña "Configurar Zonas" bajo Configuración (GestionZonasView, COM-110).
+ * Niveles de contenido:
+ *   zonas   -> totales del distrito + tarjetas por zona (peor semáforo primero).
+ *   zona    -> totales de la zona + tabla de comedores ordenada por criticidad.
+ *   comedor -> KPIs + barra de avance vs PLAN VIGENTE + menú del día + alertas +
+ *              desglose por tipo + últimas atenciones.
+ * Decisiones de diseño vigentes:
  *   * El "esperado" es la planificación VIGENTE del día (no promedios históricos).
- *   * Barra de progreso, NO curva horaria: el comedor opera 11:30-13:30 y el
- *     registro en línea no es continuo.
- *   * Polling de 60 s con rótulo "actualizado hace X s" y refresco manual; el
- *     refresco silencioso no bloquea la pantalla ni apila peticiones.
- *   * Exportación CSV del nivel visible para la supervisión municipal.
- * COM-108c v2 (este archivo): botón "Configurar zonas" (solo perfil SISTEMA y
- * ADMINISTRATIVO) que abre GestionZonasModal para crear/editar zonas del distrito
- * y asignar comedores a zonas. El municipal gestiona solo sus distritos y el Admin
- * de Sistemas todos (alcance enforced en backend). Al guardar, refresca el monitoreo.
+ *   * Barra de progreso, NO curva horaria (el comedor opera 11:30-13:30).
+ *   * Polling de 60 s con rótulo "actualizado hace X s" y refresco manual silencioso.
+ *   * Exportación CSV del nivel visible.
  * Uso: Montada por App.jsx en la pestaña "Monitoreo Municipal"
  *      (módulo 'monitoreo_municipal', categoría Inteligencia).
- * Referencia: ticket COM-108c / COM-108c v2 (trazabilidad).
+ * Referencia: tickets COM-108c / COM-110 (trazabilidad).
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  Map, RefreshCw, Loader2, AlertCircle, ChevronLeft, ChevronRight,
-  Download, Clock, AlertTriangle, Utensils, CheckCircle, Settings
+  Map, RefreshCw, Loader2, AlertCircle, Download, Clock, AlertTriangle,
+  Utensils, CheckCircle
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
-// COM-108c v2: gestión del catálogo de zonas y asignación de comedores.
-import { GestionZonasModal } from '../comedores/GestionZonasModal';
 
-// Semáforo ejecutivo: color + etiqueta gerencial (nada de códigos técnicos).
+// Semáforo ejecutivo: color + etiqueta gerencial.
 const SEM = {
   VERDE: { dot: 'bg-emerald-500', text: 'text-emerald-700', chip: 'bg-emerald-100 text-emerald-700', bar: 'bg-emerald-500', label: 'En meta' },
   AMBAR: { dot: 'bg-amber-500', text: 'text-amber-700', chip: 'bg-amber-100 text-amber-700', bar: 'bg-amber-500', label: 'Requiere atención' },
@@ -90,14 +86,16 @@ const TarjetaKPI = ({ titulo, valor, sub }) => (
 );
 
 export const MonitoreoMunicipalView = () => {
-  // COM-108c v2: + seleccion para gatear el botón de configuración de zonas.
-  const { usuario, seleccion } = useAuth();
+  const { usuario } = useAuth();
   const hoy = new Date().toISOString().slice(0, 10);
 
   const [fecha, setFecha] = useState(hoy);
-  const [nivel, setNivel] = useState('zonas');           // zonas | zona | comedor
-  const [zonaSel, setZonaSel] = useState(null);          // {id, nombre}
-  const [comedorSel, setComedorSel] = useState(null);    // {id, nombre}
+  // COM-110: selectores de alcance (null = vista general / todos)
+  const [zonaSel, setZonaSel] = useState(null);
+  const [comedorSel, setComedorSel] = useState(null);
+  const [zonasLista, setZonasLista] = useState([]);
+  const [comedoresDeZona, setComedoresDeZona] = useState([]);
+
   const [datos, setDatos] = useState(null);
   const [cargando, setCargando] = useState(true);
   const [refrescando, setRefrescando] = useState(false);
@@ -105,9 +103,6 @@ export const MonitoreoMunicipalView = () => {
   const [ultimaCarga, setUltimaCarga] = useState(null);
   const [haceSeg, setHaceSeg] = useState(0);
   const enVuelo = useRef(false);
-  // COM-108c v2: modal de gestión de zonas.
-  const [zonasModal, setZonasModal] = useState(false);
-  const puedeGestionarZonas = seleccion?.perfil === 'SISTEMA' || seleccion?.perfil === 'ADMINISTRATIVO';
 
   const cargar = useCallback(async (silencioso = false) => {
     if (enVuelo.current) return;
@@ -116,15 +111,20 @@ export const MonitoreoMunicipalView = () => {
     else setCargando(true);
     setError('');
     try {
-      let d;
-      if (nivel === 'zonas') {
-        d = await api.getMonitoreoZonas(usuario.id, fecha);
-      } else if (nivel === 'zona') {
-        d = await api.getMonitoreoZonaDetalle(usuario.id, zonaSel.id, fecha);
+      // Siempre se trae el resumen por zonas: alimenta el selector y la vista general.
+      const resZ = await api.getMonitoreoZonas(usuario.id, fecha);
+      setZonasLista(resZ?.zonas || []);
+      if (comedorSel) {
+        const d = await api.getMonitoreoComedorDia(usuario.id, comedorSel, fecha);
+        setDatos({ ...d, __nivel: 'comedor' });
+      } else if (zonaSel) {
+        const d = await api.getMonitoreoZonaDetalle(usuario.id, zonaSel, fecha);
+        setComedoresDeZona(d?.comedores || []);
+        setDatos({ ...d, __nivel: 'zona' });
       } else {
-        d = await api.getMonitoreoComedorDia(usuario.id, comedorSel.id, fecha);
+        setComedoresDeZona([]);
+        setDatos({ ...resZ, __nivel: 'zonas' });
       }
-      setDatos(d);
       setUltimaCarga(Date.now());
     } catch (e) {
       setError(e.message);
@@ -134,18 +134,17 @@ export const MonitoreoMunicipalView = () => {
       setCargando(false);
       setRefrescando(false);
     }
-  }, [usuario.id, fecha, nivel, zonaSel?.id, comedorSel?.id]);
+  }, [usuario.id, fecha, zonaSel, comedorSel]);
 
-  // Carga inicial y al cambiar de nivel/fecha.
   useEffect(() => { cargar(false); }, [cargar]);
 
-  // Polling de 60 s (silencioso: no bloquea la pantalla).
+  // Polling de 60 s (silencioso).
   useEffect(() => {
     const t = setInterval(() => cargar(true), 60000);
     return () => clearInterval(t);
   }, [cargar]);
 
-  // Rótulo "actualizado hace X s" con reloj local de recepción.
+  // Rótulo "actualizado hace X s".
   useEffect(() => {
     const t = setInterval(() => {
       setHaceSeg(ultimaCarga ? Math.floor((Date.now() - ultimaCarga) / 1000) : 0);
@@ -153,25 +152,19 @@ export const MonitoreoMunicipalView = () => {
     return () => clearInterval(t);
   }, [ultimaCarga]);
 
-  const irZona = (z) => {
-    setZonaSel({ id: z.zona_id, nombre: z.zona_nombre });
-    setDatos(null);
-    setNivel('zona');
+  // COM-110: cambios de alcance resetean el nivel inferior.
+  const cambiarZona = (v) => {
+    setZonaSel(v === '' ? null : Number(v));
+    setComedorSel(null);
+    setComedoresDeZona([]);
   };
-  const irComedor = (c) => {
-    setComedorSel({ id: c.comedor_id, nombre: c.comedor_nombre });
-    setDatos(null);
-    setNivel('comedor');
-  };
-  const volver = () => {
-    setDatos(null);
-    if (nivel === 'comedor') setNivel('zona');
-    else setNivel('zonas');
+  const cambiarComedor = (v) => {
+    setComedorSel(v === '' ? null : Number(v));
   };
 
-  // Exportación CSV del nivel visible (para la supervisión municipal).
   const exportarCSV = () => {
     if (!datos) return;
+    const nivel = datos.__nivel;
     const filas = [];
     if (nivel === 'zonas') {
       filas.push(['zona', 'tipo', 'comedores_total', 'comedores_activos', 'raciones_hoy',
@@ -203,11 +196,12 @@ export const MonitoreoMunicipalView = () => {
     const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `monitoreo_${nivel}_${datos.fecha || fecha}.csv`;
+    a.download = `monitoreo_${datos.__nivel}_${datos.fecha || fecha}.csv`;
     a.click();
     URL.revokeObjectURL(a.href);
   };
 
+  const nivel = datos?.__nivel;
   const tot = datos?.totales;
   const kpis = datos?.kpis;
 
@@ -225,7 +219,7 @@ export const MonitoreoMunicipalView = () => {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <input type="date" value={fecha} max={hoy}
-            onChange={(e) => { setFecha(e.target.value || hoy); setDatos(null); }}
+            onChange={(e) => { setFecha(e.target.value || hoy); }}
             className="px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-emerald-500" />
           <span className="flex items-center gap-1 text-[11px] text-slate-500 bg-slate-100 px-2.5 py-1.5 rounded-lg">
             <Clock size={12} />
@@ -242,44 +236,46 @@ export const MonitoreoMunicipalView = () => {
             title="Exportar el nivel visible a CSV">
             <Download size={14} /> Exportar CSV
           </button>
-          {/* COM-108c v2: configuración de zonas (solo SISTEMA / ADMINISTRATIVO). */}
-          {puedeGestionarZonas && (
-            <button onClick={() => setZonasModal(true)}
-              className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition-colors"
-              title="Crear zonas y asignar comedores">
-              <Settings size={14} /> Configurar zonas
-            </button>
-          )}
         </div>
       </div>
 
-      {/* Migas de pan de los tres niveles */}
-      <div className="flex items-center gap-2 text-sm">
-        <button onClick={() => { setDatos(null); setNivel('zonas'); }}
-          className={`font-semibold ${nivel === 'zonas' ? 'text-emerald-700' : 'text-slate-500 hover:text-slate-700'}`}>
-          Zonas
-        </button>
-        {nivel !== 'zonas' && (
-          <>
-            <ChevronRight size={14} className="text-slate-400" />
-            <button onClick={() => { if (nivel === 'comedor') { setDatos(null); setNivel('zona'); } }}
-              className={`font-semibold ${nivel === 'zona' ? 'text-emerald-700' : 'text-slate-500 hover:text-slate-700'}`}>
-              {zonaSel?.nombre || 'Zona'}
-            </button>
-          </>
-        )}
-        {nivel === 'comedor' && (
-          <>
-            <ChevronRight size={14} className="text-slate-400" />
-            <span className="font-semibold text-emerald-700">{comedorSel?.nombre}</span>
-          </>
-        )}
-        {nivel !== 'zonas' && (
-          <button onClick={volver}
-            className="ml-auto flex items-center gap-1 text-xs text-slate-500 hover:text-slate-700">
-            <ChevronLeft size={14} /> Volver
-          </button>
-        )}
+      {/* COM-110: selectores de alcance (zona y comedor) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-end gap-3">
+        <div className="min-w-[220px] flex-1">
+          <label className="text-xs font-semibold text-slate-600 mb-1 block">Zona</label>
+          <select
+            value={zonaSel ?? ''}
+            onChange={(e) => cambiarZona(e.target.value)}
+            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white outline-none focus:ring-2 focus:ring-emerald-500">
+            <option value="">Todas las zonas (vista general)</option>
+            {zonasLista.map(z => (
+              <option key={z.zona_id} value={z.zona_id}>{z.zona_nombre}</option>
+            ))}
+          </select>
+        </div>
+        <div className="min-w-[220px] flex-1">
+          <label className="text-xs font-semibold text-slate-600 mb-1 block">Comedor</label>
+          <select
+            value={comedorSel ?? ''}
+            onChange={(e) => cambiarComedor(e.target.value)}
+            disabled={!zonaSel}
+            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100 disabled:text-slate-400">
+            <option value="">Todos los comedores de la zona</option>
+            {comedoresDeZona.map(c => (
+              <option key={c.comedor_id} value={c.comedor_id}>{c.comedor_nombre}</option>
+            ))}
+            {comedorSel && !comedoresDeZona.some(c => c.comedor_id === comedorSel) && datos?.comedor_id === comedorSel && (
+              <option value={comedorSel}>{datos.comedor_nombre}</option>
+            )}
+          </select>
+        </div>
+        <p className="text-[11px] text-slate-400 pb-2">
+          {comedorSel
+            ? 'Viendo el detalle de un comedor.'
+            : zonaSel
+              ? 'Viendo el consolidado de una zona.'
+              : 'Vista general del distrito (sin filtro de zona).'}
+        </p>
       </div>
 
       {error && (
@@ -298,7 +294,7 @@ export const MonitoreoMunicipalView = () => {
         </p>
       ) : (
         <>
-          {/* ===== NIVEL 1: ZONAS ===== */}
+          {/* ===== NIVEL GENERAL: ZONAS ===== */}
           {nivel === 'zonas' && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -311,7 +307,7 @@ export const MonitoreoMunicipalView = () => {
                 {(datos.zonas || []).map(z => {
                   const s = SEM[z.semaforo] || SEM.GRIS;
                   return (
-                    <button key={z.zona_id} onClick={() => irZona(z)}
+                    <button key={z.zona_id} onClick={() => cambiarZona(z.zona_id)}
                       className="text-left bg-white border border-slate-200 rounded-xl p-4 hover:border-emerald-400 hover:shadow-sm transition-all">
                       <div className="flex items-center gap-2 mb-2">
                         <span className={`w-3 h-3 rounded-full ${s.dot}`} />
@@ -319,7 +315,7 @@ export const MonitoreoMunicipalView = () => {
                         {z.zona_tipo && (
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 font-semibold capitalize">{z.zona_tipo}</span>
                         )}
-                        <ChevronRight size={16} className="ml-auto text-slate-400" />
+                        <span className="ml-auto text-[10px] text-emerald-700 font-bold">Ver zona →</span>
                       </div>
                       <p className="text-3xl font-black text-slate-800">{z.raciones_hoy}
                         <span className="text-sm font-semibold text-slate-400 ml-2">raciones hoy</span>
@@ -343,7 +339,7 @@ export const MonitoreoMunicipalView = () => {
             </div>
           )}
 
-          {/* ===== NIVEL 2: COMEDORES DE LA ZONA ===== */}
+          {/* ===== NIVEL ZONA ===== */}
           {nivel === 'zona' && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -366,7 +362,7 @@ export const MonitoreoMunicipalView = () => {
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {(datos.comedores || []).map(c => (
-                      <tr key={c.comedor_id} onClick={() => irComedor(c)}
+                      <tr key={c.comedor_id} onClick={() => cambiarComedor(c.comedor_id)}
                         className="hover:bg-emerald-50 cursor-pointer transition-colors">
                         <td className="p-3 font-semibold text-slate-800">{c.comedor_nombre}</td>
                         <td className="p-3"><ChipSemaforo semaforo={c.semaforo} estado={c.estado} /></td>
@@ -390,12 +386,13 @@ export const MonitoreoMunicipalView = () => {
                 </table>
               </div>
               <p className="text-[11px] text-slate-400">
-                Ordenado por criticidad: primero los comedores que requieren decisión hoy. Haga clic en un comedor para ver su día.
+                Ordenado por criticidad: primero los comedores que requieren decisión hoy.
+                Haga clic en un comedor o use el selector superior para ver su día.
               </p>
             </div>
           )}
 
-          {/* ===== NIVEL 3: DÍA DEL COMEDOR ===== */}
+          {/* ===== NIVEL COMEDOR ===== */}
           {nivel === 'comedor' && kpis && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -416,7 +413,6 @@ export const MonitoreoMunicipalView = () => {
                 )}
               </div>
 
-              {/* Menú del día (plan vigente) */}
               <div className="bg-white border border-slate-200 rounded-xl p-4">
                 <p className="text-sm font-bold text-slate-700 flex items-center gap-2 mb-2">
                   <Utensils size={15} className="text-emerald-600" /> Menú planificado del día
@@ -442,7 +438,6 @@ export const MonitoreoMunicipalView = () => {
                 )}
               </div>
 
-              {/* Alertas con acción sugerida */}
               <div className="bg-white border border-slate-200 rounded-xl p-4">
                 <p className="text-sm font-bold text-slate-700 mb-2">Alertas y acciones sugeridas</p>
                 {(datos.alertas || []).length === 0 ? (
@@ -464,7 +459,6 @@ export const MonitoreoMunicipalView = () => {
                 )}
               </div>
 
-              {/* Desglose por tipo + últimas atenciones */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
                   <p className="text-sm font-bold text-slate-700 mb-2">Atenciones de hoy por tipo</p>
@@ -512,14 +506,6 @@ export const MonitoreoMunicipalView = () => {
           )}
         </>
       )}
-
-      {/* COM-108c v2: modal de gestión de zonas (crear/editar + asignar comedores). */}
-      <GestionZonasModal
-        abierto={zonasModal}
-        onCerrar={() => setZonasModal(false)}
-        usuarioId={usuario.id}
-        onCambio={() => cargar(true)}
-      />
     </div>
   );
 };

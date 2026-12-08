@@ -15,31 +15,22 @@ COM-19/20/21/22/23/25: flujo de login, selección de comedor, pestañas y permis
 COM-27: pestañas filtradas por módulos y formularios con cascada de ubicación.
 COM-5: nueva pestaña "Clusters K-Means" ligada al módulo 'recetario'.
 COM-8: nueva pestaña "Propuestas de Menú" ligada al módulo 'propuestas'.
-COM-8 v2: la pestaña "Presupuesto" (generación aleatoria) se RETIRA y se comenta;
-su función es reemplazada por "Propuestas de Menú" (motor greedy).
+COM-8 v2: la pestaña "Presupuesto" (generación aleatoria) se RETIRA y se comenta.
 COM-5 v4 / COM-8 v7: "Clusters K-Means" pasa al módulo 'clusters' (solo Admin) y
 se agrega "Modelos ML" (módulo 'modelos_ml', solo Admin).
-COM-37: se AGREGA la pestaña "Gestión de Ingredientes" (módulo 'gestion_ingredientes').
-COM-59A: se AGREGAN dos pestañas del modelo de autogestión:
-* "Subsidio de Víveres" (módulo 'subsidio'): Admin de Sistemas y Directivos
-gestionan; perfiles municipales/auditoría solo lectura (gate backend).
-* "Precios de Venta" (módulo 'precios_venta'): exclusivo Admin de Sistemas.
-COM-69: se AGREGA la pestaña "Reporte Subsidio" (módulo 'subsidio').
-COM-43: se AGREGA la pestaña "Scraper SISAP" (módulo 'modelos_ml').
-COM-78: header mejorado: nombre de la municipalidad visible para el perfil
-Administrativo y "Módulo Predictivo Activo" SOLO para Admin de Sistemas.
-COM-81: foco visible de marca (anillo esmeralda focus-visible) en botones del shell.
-COM-41: la barra horizontal de pestañas se REEMPLAZA por un SIDEBAR lateral con
-6 categorías en acordeón, fijo en desktop y drawer en móvil/tablet. El catálogo
-TABS_BASE y todos los gates se conservan EXACTOS.
-COM-85: PANTALLA INICIAL SEGÚN PERFIL de navegación (SISTEMA->modelos_ml,
-MUNICIPAL/DIRECTIVO->reportes, OPERATIVO->pos), con fail-safe al primer tab visible.
-COM-85 v2: FIX de persistencia entre sesiones (reset al cambiar de usuario).
-COM-108c (este archivo): se AGREGA la pestaña "Monitoreo Municipal" (módulo
-'monitoreo_municipal', categoría Inteligencia): vista ejecutiva de tres niveles
-(zonas -> comedores -> día del comedor) con polling de 60 s. Cuatro adiciones
-marcadas: ícono Map, import de MonitoreoMunicipalView, entrada en TABS_BASE +
-MAPA_CATEGORIAS y línea de render. La pantalla inicial por perfil NO cambia.
+COM-37: se AGREGA la pestaña "Gestión de Ingredientes".
+COM-59A: se AGREGAN "Subsidio de Víveres" y "Precios de Venta".
+COM-69: se AGREGA "Reporte Subsidio".
+COM-43: se AGREGA "Scraper SISAP".
+COM-78: header mejorado (municipalidad visible y distintivo predictivo solo Admin).
+COM-81: foco visible de marca en botones del shell.
+COM-41: sidebar lateral con 6 categorías en acordeón (desktop + drawer móvil).
+COM-85 / v2: pantalla inicial según perfil + reset al cambiar de usuario.
+COM-108c: se AGREGA la pestaña "Monitoreo Municipal" (módulo 'monitoreo_municipal',
+categoría Inteligencia): vista ejecutiva de tres niveles con polling de 60 s.
+COM-110 (este archivo): se AGREGA la pestaña "Configurar Zonas" (módulo
+'monitoreo_municipal', categoría Configuración, junto a Comedores y Usuarios),
+que monta GestionZonasView. El monitoreo deja de contener la gestión de zonas.
 Ninguna línea existente se elimina.
 */
 import React, { useState, useEffect, useMemo } from 'react';
@@ -70,9 +61,8 @@ import { SubsidioView } from './components/subsidio/SubsidioView';
 import { ReporteSubsidioView } from './components/subsidio/ReporteSubsidioView';
 // COM-59A: precios de venta con historial (exclusivo Admin de Sistemas)
 import { PreciosVentaView } from './components/precios/PreciosVentaView';
-// COM-8 v2: import COMENTADO. La vista de Presupuesto (generación aleatoria de menús)
-// fue reemplazada por GenerarPropuestasView (motor greedy search). Se conserva la
-// línea comentada para trazabilidad; el archivo BudgetView.jsx NO se elimina.
+// COM-8 v2: import COMENTADO. La vista de Presupuesto fue reemplazada por
+// GenerarPropuestasView (motor greedy search). El archivo BudgetView.jsx NO se elimina.
 // import { BudgetView } from './components/budget/BudgetView';
 import { PlanificacionesView } from './components/budget/PlanificacionesView';
 // COM-8: vista de propuestas de menú semanal (motor greedy search)
@@ -80,9 +70,11 @@ import { GenerarPropuestasView } from './components/budget/GenerarPropuestasView
 import { CatalogView } from './components/catalog/CatalogView';
 import { POSView } from './components/pos/POSView';
 import { ComedoresView } from './components/comedores/ComedoresView';
+// COM-110: configuración de zonas por distrito (municipal su distrito, Admin todos)
+import { GestionZonasView } from './components/comedores/GestionZonasView';
 import { GruposView } from './components/grupos/GruposView';
 import { ReportesView } from './components/reportes/ReportesView';
-// COM-108c: monitoreo municipal ejecutivo de tres niveles con polling de 60 s
+// COM-108c: monitoreo municipal ejecutivo (tres niveles, polling 60 s)
 import { MonitoreoMunicipalView } from './components/monitoreo/MonitoreoMunicipalView';
 import { GestionUsuariosSistemaView } from './components/usuarios/GestionUsuariosSistemaView';
 import { GestionUsuariosComedorView } from './components/usuarios/GestionUsuariosComedorView';
@@ -100,41 +92,36 @@ import { SidebarNav } from './components/layout/SidebarNav';
 // COM-25: módulos de administración que abren el panel global de usuarios
 const MODULOS_ADMIN = ['municipalidades', 'roles', 'bloqueos', 'vistas'];
 
-// COM-25 + COM-5 + COM-8 + COM-5 v4 + COM-37 + COM-59A + COM-69 + COM-43 + COM-108c: catálogo de pestañas
+// COM-25 + COM-5 + COM-8 + COM-5 v4 + COM-37 + COM-59A + COM-69 + COM-43 + COM-108c + COM-110
 const TABS_BASE = [
   { id: 'recipes', label: 'Recetario', icon: ChefHat, color: 'emerald', modulo: 'recetario' },
-  // COM-5 v4 (trazabilidad): línea ANTERIOR comentada. Hasta COM-5 v3 la pestaña de
-  // clusters se gateaba por el módulo 'recetario' (visible para Directivo/Operativo);
-  // desde COM-5 v4 es exclusiva del Admin de Sistemas vía módulo 'clusters'.
+  // COM-5 v4 (trazabilidad): hasta COM-5 v3 clusters se gateaba por 'recetario'.
   // { id: 'clusters', label: 'Clusters K-Means', icon: PieChart, color: 'emerald', modulo: 'recetario' }, // COM-5 v1
   { id: 'clusters', label: 'Clusters K-Means', icon: PieChart, color: 'emerald', modulo: 'clusters' }, // COM-5 v4: solo Admin
   // COM-5 v4: panel de gráficos de validación de los modelos ML (solo Admin)
   { id: 'modelos_ml', label: 'Modelos ML', icon: LineChart, color: 'blue', modulo: 'modelos_ml' },
-  // COM-43: ejecución web y auditoría del scraper SISAP. Gateada por el módulo
-  // 'modelos_ml' (sembrado solo para el Admin de Sistemas); el backend re-valida.
+  // COM-43: ejecución web y auditoría del scraper SISAP (gateada por 'modelos_ml')
   { id: 'scraper', label: 'Scraper SISAP', icon: Database, color: 'blue', modulo: 'modelos_ml' },
   // COM-37: gestión de ingredientes y precios manuales con vigencia (solo Admin)
   { id: 'gestion_ingredientes', label: 'Gestión de Ingredientes', icon: Package, color: 'amber', modulo: 'gestion_ingredientes' },
-  // COM-59A: subsidio mensual de víveres (módulo 'subsidio': Admin gestiona todo;
-  // Directivos gestionan su comedor; municipales/auditoría solo lectura vía backend)
+  // COM-59A: subsidio mensual de víveres (módulo 'subsidio')
   { id: 'subsidio', label: 'Subsidio de Víveres', icon: Gift, color: 'emerald', modulo: 'subsidio' },
-  // COM-69: reporte de uso del subsidio por comedor y mes (misma puerta 'subsidio';
-  // el backend filtra comedores visibles según alcance del usuario)
+  // COM-69: reporte de uso del subsidio por comedor y mes (misma puerta 'subsidio')
   { id: 'reporte_subsidio', label: 'Reporte Subsidio', icon: ClipboardCheck, color: 'blue', modulo: 'subsidio' },
   // COM-59A: precios de venta con historial (módulo 'precios_venta': solo Admin)
   { id: 'precios_venta', label: 'Precios de Venta', icon: Coins, color: 'amber', modulo: 'precios_venta' },
-  // COM-8 v2: pestaña RETIRADA (se comenta, no se borra): su esquema de generación
-  // aleatoria de menús fue reemplazado por el motor greedy de "Propuestas de Menú".
+  // COM-8 v2: pestaña RETIRADA (se comenta, no se borra).
   // { id: 'budget', label: 'Presupuesto', icon: Calculator, color: 'emerald', modulo: 'presupuesto' },
   { id: 'planificaciones', label: 'Planificaciones', icon: ClipboardList, color: 'blue', modulo: 'planificaciones' },
-  // COM-8: propuestas del motor greedy; módulo 'propuestas' sembrado para
-  // Directivo (Presidente/Tesorero/Secretario) y Operativo (Cocinero)
+  // COM-8: propuestas del motor greedy (módulo 'propuestas')
   { id: 'propuestas', label: 'Propuestas de Menú', icon: Sparkles, color: 'emerald', modulo: 'propuestas' },
   { id: 'comedores', label: 'Comedores', icon: Store, color: 'emerald', modulo: 'comedores' },
+  // COM-110: configuración de zonas por distrito (municipal su distrito, Admin todos).
+  // Gateada por el mismo módulo del monitoreo; la vista interna valida el perfil.
+  { id: 'zonas', label: 'Configurar Zonas', icon: MapPin, color: 'blue', modulo: 'monitoreo_municipal' },
   { id: 'grupos', label: 'Grupos', icon: UserCog, color: 'blue', modulo: 'grupos' },
   { id: 'reportes', label: 'Reportes', icon: BarChart3, color: 'blue', modulo: 'reportes' },
-  // COM-108c: monitoreo ejecutivo del día por zonas y comedores (módulo sembrado
-  // para Admin de Sistemas y los roles que ya tienen 'reportes': municipal/directiva)
+  // COM-108c: monitoreo ejecutivo del día por zonas y comedores
   { id: 'monitoreo', label: 'Monitoreo Municipal', icon: Map, color: 'blue', modulo: 'monitoreo_municipal' },
   { id: 'catalog', label: 'Catálogo', icon: ShoppingCart, color: 'emerald', modulo: 'catalogo' },
   { id: 'pos', label: 'Ventas y Demanda', icon: Users, color: 'blue', modulo: 'ventas' },
@@ -144,7 +131,7 @@ const TABS_BASE = [
 const TAB_USUARIOS = { id: 'usuarios', label: 'Usuarios', icon: Contact, color: 'blue', modulo: null };
 
 // =========================================================================
-// COM-41: CATEGORÍAS DEL SIDEBAR (agrupación de negocio validada con producto)
+// COM-41: CATEGORÍAS DEL SIDEBAR
 // =========================================================================
 const CATEGORIAS = [
   { clave: 'cocina', label: 'Cocina', icon: ChefHat },
@@ -152,18 +139,16 @@ const CATEGORIAS = [
   { clave: 'gestion', label: 'Gestión', icon: Gift },
   { clave: 'inteligencia', label: 'Inteligencia', icon: BarChart3 },
   { clave: 'configuracion', label: 'Configuración', icon: Settings },
-  // COM-41: categoría técnica exclusiva del Admin de Sistemas (decisión de producto)
+  // COM-41: categoría técnica exclusiva del Admin de Sistemas
   { clave: 'sistema', label: 'Sistema', icon: Shield },
 ];
-// COM-41: mapa tab -> categoría. Todo tab nuevo DEBE registrarse aquí o quedará
-// sin contenedor de navegación (fail-safe: se ignora en el agrupado).
+// COM-41 + COM-110: mapa tab -> categoría. 'zonas' vive en Configuración.
 const MAPA_CATEGORIAS = {
   recipes: 'cocina', propuestas: 'cocina', planificaciones: 'cocina', catalog: 'cocina',
   pos: 'operacion',
   subsidio: 'gestion', reporte_subsidio: 'gestion', precios_venta: 'gestion',
-  reportes: 'inteligencia',
-  monitoreo: 'inteligencia', // COM-108c
-  comedores: 'configuracion', grupos: 'configuracion', usuarios: 'configuracion',
+  reportes: 'inteligencia', monitoreo: 'inteligencia',
+  comedores: 'configuracion', zonas: 'configuracion', grupos: 'configuracion', usuarios: 'configuracion',
   clusters: 'sistema', modelos_ml: 'sistema', scraper: 'sistema', gestion_ingredientes: 'sistema',
 };
 // COM-41: clave de persistencia del acordeón
@@ -181,8 +166,7 @@ const TAB_INICIAL_PERFIL = {
 
 /**
 COM-20: describe el contexto de trabajo activo para exhibirlo en el header.
-COM-78: para el perfil Administrativo se complementa con la municipalidad resuelta
-en AppContent (infoMunicipal), no solo con el contexto de selección.
+COM-78: para el perfil Administrativo se complementa con la municipalidad resuelta.
 */
 const descripcionContexto = (seleccion) => {
   if (!seleccion) return '';
@@ -194,8 +178,7 @@ const descripcionContexto = (seleccion) => {
 };
 
 function AppContent() {
-  // COM-85 v2: activeTab arranca en null (sentinela); el effect de inicialización por
-  // perfil lo fija. Trazabilidad COM-41: antes era useState('pos').
+  // COM-85 v2: activeTab arranca en null (sentinela)
   const [activeTab, setActiveTab] = useState(null);
   const { usuario, pendienteCambio, completarCambioClave, cerrarSesion, seleccion, validando } = useAuth();
   // COM-25: módulos efectivos del usuario en sesión
@@ -303,8 +286,7 @@ function AppContent() {
   }, [usuario]);
 
   // =========================================================================
-  // COM-85: resolución del perfil de navegación (SISTEMA / MUNICIPAL /
-  // DIRECTIVO / OPERATIVO).
+  // COM-85: resolución del perfil de navegación
   // =========================================================================
   useEffect(() => {
     if (!usuario || !seleccion) {
@@ -335,17 +317,14 @@ function AppContent() {
   }, [usuario, seleccion]);
 
   // =========================================================================
-  // COM-25 + COM-8 v2: pestañas visibles según módulos (useMemo).
+  // COM-25 + COM-8 v2: pestañas visibles según módulos
   // =========================================================================
   const tabs = useMemo(() => {
     const tieneModulosAdmin = MODULOS_ADMIN.some(m => misModulos.includes(m));
     const puedeVerUsuarios = tieneModulosAdmin || perfilGestion === 'COMEDOR_ADMIN';
-    // COM-8 v2: compatibilidad de módulos 'presupuesto' -> 'propuestas'.
     const modulosEfectivos = (misModulos.includes('presupuesto') && !misModulos.includes('propuestas'))
       ? [...misModulos, 'propuestas']
       : misModulos;
-    // COM-8 v2 (trazabilidad): filtro anterior comentado:
-    // const lista = TABS_BASE.filter(t => misModulos.includes(t.modulo));
     const lista = TABS_BASE.filter(t => modulosEfectivos.includes(t.modulo));
     if (puedeVerUsuarios) {
       const idx = lista.findIndex(t => t.id === 'comedores');
@@ -355,7 +334,7 @@ function AppContent() {
   }, [misModulos, perfilGestion]);
 
   // =========================================================================
-  // COM-85: inicialización del tab según perfil (una sola vez por sesión).
+  // COM-85: inicialización del tab según perfil (una sola vez por sesión)
   // =========================================================================
   useEffect(() => {
     if (tabInicializado) return;
@@ -408,10 +387,7 @@ function AppContent() {
 
   // COM-25: pestañas visibles según módulos permitidos
   const tieneModulosAdmin = MODULOS_ADMIN.some(m => misModulos.includes(m));
-  // COM-85 (trazabilidad): guard legacy, ahora SOLO post-inicialización:
-  //   if (tabs.length > 0 && !tabs.some(t => t.id === activeTab)) {
-  //     setTimeout(() => setActiveTab(tabs[0].id), 0);
-  //   }
+  // COM-85 (trazabilidad): guard legacy post-inicialización
   if (tabInicializado && tabs.length > 0 && !tabs.some(t => t.id === activeTab)) {
     setTimeout(() => setActiveTab(tabs[0].id), 0);
   }
@@ -551,13 +527,13 @@ function AppContent() {
               {/* Contenedor de vistas */}
               <div className="flex-1 min-w-0 bg-white p-6 rounded-xl shadow-sm border border-slate-200 min-h-[500px]">
                 {/* COM-41 (trazabilidad): barra horizontal de pestañas RETIRADA y
-                    comentada; la navegación vive ahora en SidebarNav (desktop/drawer).
+                    comentada; la navegación vive ahora en SidebarNav.
                 <div className="flex gap-2 mb-6 border-b border-slate-200 pb-2 overflow-x-auto">
                     {tabs.map(tab => { ... })}
                 </div>
                 */}
                 {activeTab === 'recipes' && <RecipesView />}
-                {activeTab === 'clusters' && <ClusterRecetasView />} {/* COM-5 / COM-5 v4: módulo 'clusters' */}
+                {activeTab === 'clusters' && <ClusterRecetasView />} {/* COM-5 / COM-5 v4 */}
                 {activeTab === 'modelos_ml' && <ModelosMLView />} {/* COM-5 v4: panel ML solo Admin */}
                 {activeTab === 'scraper' && <ScraperAdminView />} {/* COM-43 */}
                 {/* COM-37: gestión de ingredientes y precios manuales (solo Admin) */}
@@ -573,9 +549,11 @@ function AppContent() {
                 {activeTab === 'planificaciones' && <PlanificacionesView />}
                 {activeTab === 'propuestas' && <GenerarPropuestasView />} {/* COM-8 */}
                 {activeTab === 'comedores' && <ComedoresView />}
+                {/* COM-110: configuración de zonas por distrito (Configuración) */}
+                {activeTab === 'zonas' && <GestionZonasView />}
                 {activeTab === 'grupos' && <GruposView />}
                 {activeTab === 'reportes' && <ReportesView onNavigate={setActiveTab} />}
-                {/* COM-108c: monitoreo municipal ejecutivo (módulo 'monitoreo_municipal') */}
+                {/* COM-108c + COM-110: monitoreo ejecutivo con selectores de zona/comedor */}
                 {activeTab === 'monitoreo' && <MonitoreoMunicipalView />}
                 {activeTab === 'catalog' && <CatalogView />}
                 {activeTab === 'pos' && <POSView />}
