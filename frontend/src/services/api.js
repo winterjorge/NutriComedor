@@ -64,9 +64,18 @@ getCoberturaFocalizacion).
 COM-80: marcarInsumoPrincipal (PUT /ingredientes-admin/insumos/{id}/principal):
 marca el insumo canónico del ingrediente; el motor de costeo lo prefiere cuando
 tiene precio en la fecha. Ningún método existente se elimina ni se renombra.
-COM-86 (este archivo): getVentasHoy y getPadronStats aceptan parámetros opcionales
+COM-86: getVentasHoy y getPadronStats aceptan parámetros opcionales
 `fecha` (YYYY-MM-DD) y `comedor_id` para filtrar ventas y estadísticas por
 fecha y comedor. Sin parámetros, comportamiento legacy (hoy, todos los comedores).
+COM-106: getPreciosVentaVigentes acepta comedorId; getResolucionPreciosVenta;
+getHistorialPreciosVenta acepta comedor_id.
+COM-108a: bloque CATÁLOGO DE ZONAS (getZonas, createZona, updateZona).
+COM-108c: bloque MONITOREO MUNICIPAL (getMonitoreoZonas, getMonitoreoZonaDetalle,
+getMonitoreoComedorDia, getMonitoreoAlertas).
+COM-108c v2 (este archivo): se AGREGAN al bloque de zonas
+getDistritosPermitidosZonas y asignarZonaComedor (fix del error
+"getDistritosPermitidosZonas is not a function" del modal de gestión de zonas).
+Ningún método existente se elimina ni se renombra.
 */
 const API_BASE = '/api/v1';
 
@@ -468,7 +477,7 @@ export const api = {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
         });
-        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al cambiar el estado de la membresía'));
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al cambiar el estado'));
         return response.json();
     },
     getPrivilegios: async () => {
@@ -690,7 +699,7 @@ export const api = {
     },
 
     // ==========================================
-    // COM-108a: CATÁLOGO DE ZONAS POR DISTRITO (subrutas de /comedores)
+    // COM-108a / COM-108c v2: CATÁLOGO DE ZONAS POR DISTRITO (subrutas de /comedores)
     // ==========================================
     getZonas: async (distritoId = null) => {
         const qs = new URLSearchParams();
@@ -718,7 +727,23 @@ export const api = {
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al actualizar la zona'));
         return response.json();
     },
-    
+    // COM-108c v2: distritos que el caller puede gestionar (municipal = solo los suyos).
+    getDistritosPermitidosZonas: async (usuarioSolicitanteId) => {
+        const response = await fetch(`${API_BASE}/comedores/zonas/distritos-permitidos?usuario_solicitante_id=${usuarioSolicitanteId}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener los distritos permitidos'));
+        return response.json();
+    },
+    // COM-108c v2: asigna (o limpia con zona_id null) la zona de un comedor, por distrito.
+    asignarZonaComedor: async (data) => {
+        const response = await fetch(`${API_BASE}/comedores/zonas/asignar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+        });
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al asignar la zona al comedor'));
+        return response.json();
+    },
+
     // ==========================================
     // CLUSTERING K-MEANS DEL RECETARIO (COM-5 / COM-5 v4)
     // ==========================================
@@ -1294,10 +1319,8 @@ export const api = {
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al generar cobertura y focalización'));
         return response.json();
     },
-
-        // ==========================================
+    // ==========================================
     // COM-108c: MONITOREO MUNICIPAL EJECUTIVO (tres niveles + alertas)
-    // Esperado = planificación VIGENTE del día; KPIs gerenciales, sin métricas técnicas.
     // ==========================================
     getMonitoreoZonas: async (usuarioSolicitanteId, fecha = null) => {
         const qs = new URLSearchParams({ usuario_solicitante_id: String(usuarioSolicitanteId) });
@@ -1327,5 +1350,4 @@ export const api = {
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener las alertas del día'));
         return response.json();
     },
-    
 };
