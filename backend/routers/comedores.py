@@ -1,23 +1,26 @@
 """
 routers/comedores.py
 Objetivo: Endpoints de comedores (COM-21): CRUD, asociación de usuarios, estado por
-          comedor, contexto de selección (COM-20) y búsqueda para autocompletado (COM-26).
+comedor, contexto de selección (COM-20) y búsqueda para autocompletado (COM-26).
 COM-108a: catálogo de ZONAS por distrito y asignación de zona a comedores.
-          Los endpoints de zonas se declaran como subrutas /zonas* ANTES de /{comedor_id}
-          para que FastAPI los resuelva literalmente (no requieren tocar main.py).
+COM-108c v2 (este archivo): dos endpoints para la UI de gestión de zonas:
+* GET /comedores/zonas/distritos-permitidos: distritos que el caller puede gestionar
+  (Admin de Sistemas / Administrativo global = todos; municipal = los de sus
+  municipalidades activas). La UI municipal solo ve su distrito.
+* POST /comedores/zonas/asignar: asigna (o limpia) la zona de un comedor, gateado por
+  distrito (el municipal puede asignar comedores de SU distrito; antes no podía porque
+  PUT /comedores/{id} exige ser admin del comedor). Valida zona y comedor del mismo
+  distrito y sincroniza el texto cache `zona`.
+Los endpoints de zonas se declaran como subrutas /zonas* ANTES de /{comedor_id}.
 Historial:
- - COM-21: versión original con campos de texto.
- - COM-27: cascada geográfica en frontend.
- - COM-44: alineación backend <-> frontend (FK fuente de verdad, textos cache).
- - COM-108a (este archivo):
-     * GET/POST/PUT /comedores/zonas: catálogo de zonas del distrito. Escritura permitida
-       al Admin de Sistemas, al Administrativo global o al Administrativo municipal cuya
-       municipalidad pertenezca al distrito de la zona.
-     * crear/actualizar comedor aceptan zona_id; validan que la zona pertenezca al
-       distrito del comedor y sincronizan el texto cache `zona` desde zonas.nombre.
-     * listar/detalle exponen zona_id y zona_nombre (join a zonas).
+- COM-21: versión original con campos de texto.
+- COM-27: cascada geográfica en frontend.
+- COM-44: alineación backend <-> frontend (FK fuente de verdad, textos cache).
+- COM-108a: GET/POST/PUT /comedores/zonas; crear/actualizar comedor aceptan zona_id;
+  listar/detalle exponen zona_id y zona_nombre.
+- COM-108c v2: distritos-permitidos + asignar (ver arriba).
 Uso: Registrado en main.py con prefijo /api/v1.
-Referencia: tickets COM-21 / COM-27 / COM-44 / COM-108a.
+Referencia: tickets COM-21 / COM-27 / COM-44 / COM-108a / COM-108c (trazabilidad).
 """
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -90,6 +93,28 @@ def _puede_gestionar_zonas_distrito(cur, usuario_id: int, distrito_id: int) -> b
     return cur.fetchone() is not None
 
 
+def _distritos_permitidos_zonas(cur, usuario_id: int):
+    """
+    COM-108c v2: distritos gestionables por el caller. Admin/global = todos;
+    municipal = los distritos de sus municipalidades activas; resto = vacío.
+    """
+    if es_admin_sistema(cur, usuario_id) or es_administrativo_global(cur, usuario_id):
+        cur.execute("SELECT id, nombre FROM distritos ORDER BY nombre;")
+        return cur.fetchall()
+    cur.execute(
+        """
+        SELECT DISTINCT d.id, d.nombre
+        FROM usuario_municipalidad um
+        JOIN municipalidades m ON m.id = um.municipalidad_id
+        JOIN distritos d ON d.id = m.distrito_id
+        WHERE um.usuario_id = %s AND um.estado_activo = TRUE
+        ORDER BY d.nombre;
+    """,
+        (usuario_id,),
+    )
+    return cur.fetchall()
+
+
 def _resolver_ubicacion(cur, departamento_id, provincia_id, distrito_id):
     """COM-44: resuelve nombres y valida jerarquía geográfica."""
     cur.execute(
@@ -134,10 +159,7 @@ def _resolver_ubicacion(cur, departamento_id, provincia_id, distrito_id):
 
 
 def _resolver_zona(cur, zona_id, distrito_id):
-    """
-    COM-108a: valida que la zona exista y pertenezca al distrito del comedor.
-    Retorna el nombre de la zona (para el texto cache) o None si zona_id es None.
-    """
+    """COM-108a: valida zona existente y del distrito; retorna su nombre o None."""
     if zona_id is None:
         return None
     cur.execute("SELECT id, nombre, distrito_id FROM zonas WHERE id = %s;", (zona_id,))
@@ -153,7 +175,7 @@ def _resolver_zona(cur, zona_id, distrito_id):
 
 
 # ==========================================
-# COM-108a: CATÁLOGO DE ZONAS (subrutas /zonas*, antes de /{comedor_id})
+# COM-108a / COM-108c v2: CATÁLOGO DE ZONAS (subrutas /zonas*, antes de /{comedor_id})
 # ==========================================
 class ZonaCreate(BaseModel):
     usuario_solicitante_id: int
@@ -169,12 +191,27 @@ class ZonaUpdate(BaseModel):
     estado_activo: Optional[bool] = None
 
 
+class AsignarZonaInput(BaseModel):
+    """COM-108c v2: asigna (o limpia con null) la zona de un comedor."""
+
+    usuario_solicitante_id: int
+    comedor_id: int
+    zona_id: Optional[int] = None
+
+
+@router.get("/zonas/distritos-permitidos")
+def distritos_permitidos_zonas(usuario_solicitante_id: int, db=Depends(get_db)):
+    """COM-108c v2: distritos que el caller puede gestionar (municipal=solo los suyos)."""
+    cur = db.cursor(cursor_factory=RealDictCursor)
+    try:
+        return _distritos_permitidos_zonas(cur, usuario_solicitante_id)
+    finally:
+        cur.close()
+
+
 @router.get("/zonas")
 def listar_zonas(distrito_id: int = None, db=Depends(get_db)):
-    """
-    COM-108a: lista zonas (catálogo) opcionalmente filtradas por distrito.
-    Lectura abierta (dato de catálogo no sensible), igual que el listado de comedores.
-    """
+    """COM-108a: lista zonas (catálogo) opcionalmente filtradas por distrito."""
     cur = db.cursor(cursor_factory=RealDictCursor)
     try:
         query = """
@@ -197,7 +234,7 @@ def listar_zonas(distrito_id: int = None, db=Depends(get_db)):
 
 @router.post("/zonas", status_code=201)
 def crear_zona(data: ZonaCreate, db=Depends(get_db)):
-    """COM-108a: crea una zona en el catálogo del distrito (Admin / Administrativo municipal)."""
+    """COM-108a: crea una zona en el catálogo del distrito (Admin / municipal del distrito)."""
     cur = db.cursor(cursor_factory=RealDictCursor)
     try:
         nombre = (data.nombre or "").strip()
@@ -242,6 +279,53 @@ def crear_zona(data: ZonaCreate, db=Depends(get_db)):
                 detail="Ya existe una zona con ese nombre en el distrito.",
             )
         raise HTTPException(status_code=400, detail=f"Error al crear la zona: {e}")
+    finally:
+        cur.close()
+
+
+@router.post("/zonas/asignar")
+def asignar_zona_comedor(data: AsignarZonaInput, db=Depends(get_db)):
+    """
+    COM-108c v2: asigna (o limpia) la zona de un comedor, gateado por DISTRITO.
+    Permite al municipal asignar comedores de su distrito (antes no podía porque
+    PUT /comedores/{id} exige ser admin del comedor). Valida zona y comedor del
+    mismo distrito y sincroniza el texto cache `zona`.
+    """
+    cur = db.cursor(cursor_factory=RealDictCursor)
+    try:
+        cur.execute(
+            "SELECT id, distrito_id, nombre FROM comedores WHERE id = %s;",
+            (data.comedor_id,),
+        )
+        comedor = cur.fetchone()
+        if not comedor:
+            raise HTTPException(status_code=404, detail="Comedor no encontrado.")
+        if not _puede_gestionar_zonas_distrito(
+            cur, data.usuario_solicitante_id, comedor["distrito_id"]
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Sin permiso: solo el Admin de Sistemas o el personal municipal del distrito puede asignar zonas.",
+            )
+        zona_nombre = _resolver_zona(cur, data.zona_id, comedor["distrito_id"])
+        cur.execute(
+            """
+            UPDATE comedores SET zona_id = %s, zona = %s WHERE id = %s RETURNING id;
+        """,
+            (data.zona_id, zona_nombre, data.comedor_id),
+        )
+        db.commit()
+        return {
+            "message": "Zona del comedor actualizada.",
+            "comedor_id": data.comedor_id,
+            "zona_id": data.zona_id,
+            "zona_nombre": zona_nombre,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=f"Error al asignar la zona: {e}")
     finally:
         cur.close()
 
@@ -294,7 +378,6 @@ def actualizar_zona(zona_id: int, data: ZonaUpdate, db=Depends(get_db)):
             params,
         )
         nuevo_nombre = cur.fetchone()["nombre"]
-        # COM-108a: mantener el texto cache de los comedores asignados a esta zona.
         cur.execute(
             "UPDATE comedores SET zona = %s WHERE zona_id = %s;",
             (nuevo_nombre, zona_id),
@@ -534,10 +617,7 @@ def verificar_membresia(
 # ==========================================
 @router.post("", status_code=201)
 def crear_comedor(data: ComedorCreate, db=Depends(get_db)):
-    """
-    Crea un comedor (Admin de Sistemas). COM-44: FK geográficos fuente de verdad.
-    COM-108a: zona_id opcional validado contra el distrito; sincroniza texto cache zona.
-    """
+    """Crea un comedor (Admin de Sistemas). COM-108a: zona_id validado contra el distrito."""
     cur = db.cursor(cursor_factory=RealDictCursor)
     try:
         if not es_admin_sistema(cur, data.usuario_solicitante_id):
@@ -620,11 +700,7 @@ def obtener_comedor(comedor_id: int, db=Depends(get_db)):
 
 @router.put("/{comedor_id}")
 def actualizar_comedor(comedor_id: int, data: ComedorUpdate, db=Depends(get_db)):
-    """
-    Actualización parcial (admin sistema o quien gestiona el comedor).
-    COM-44: si cambian FK, refresca textos. COM-108a: zona_id validado contra el
-    distrito (nuevo o actual); null explícito limpia la zona; sincroniza texto cache.
-    """
+    """Actualización parcial. COM-108a: zona_id validado; null explícito limpia la zona."""
     cur = db.cursor(cursor_factory=RealDictCursor)
     try:
         if not _existe_comedor(cur, comedor_id):
