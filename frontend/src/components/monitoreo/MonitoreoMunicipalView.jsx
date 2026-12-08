@@ -17,17 +17,23 @@
  *   * Polling de 60 s con rótulo "actualizado hace X s" y refresco manual; el
  *     refresco silencioso no bloquea la pantalla ni apila peticiones.
  *   * Exportación CSV del nivel visible para la supervisión municipal.
+ * COM-108c v2 (este archivo): botón "Configurar zonas" (solo perfil SISTEMA y
+ * ADMINISTRATIVO) que abre GestionZonasModal para crear/editar zonas del distrito
+ * y asignar comedores a zonas. El municipal gestiona solo sus distritos y el Admin
+ * de Sistemas todos (alcance enforced en backend). Al guardar, refresca el monitoreo.
  * Uso: Montada por App.jsx en la pestaña "Monitoreo Municipal"
  *      (módulo 'monitoreo_municipal', categoría Inteligencia).
- * Referencia: ticket COM-108c (trazabilidad).
+ * Referencia: ticket COM-108c / COM-108c v2 (trazabilidad).
  */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Map, RefreshCw, Loader2, AlertCircle, ChevronLeft, ChevronRight,
-  Download, Clock, AlertTriangle, Utensils, CheckCircle
+  Download, Clock, AlertTriangle, Utensils, CheckCircle, Settings
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+// COM-108c v2: gestión del catálogo de zonas y asignación de comedores.
+import { GestionZonasModal } from '../comedores/GestionZonasModal';
 
 // Semáforo ejecutivo: color + etiqueta gerencial (nada de códigos técnicos).
 const SEM = {
@@ -84,7 +90,8 @@ const TarjetaKPI = ({ titulo, valor, sub }) => (
 );
 
 export const MonitoreoMunicipalView = () => {
-  const { usuario } = useAuth();
+  // COM-108c v2: + seleccion para gatear el botón de configuración de zonas.
+  const { usuario, seleccion } = useAuth();
   const hoy = new Date().toISOString().slice(0, 10);
 
   const [fecha, setFecha] = useState(hoy);
@@ -98,6 +105,9 @@ export const MonitoreoMunicipalView = () => {
   const [ultimaCarga, setUltimaCarga] = useState(null);
   const [haceSeg, setHaceSeg] = useState(0);
   const enVuelo = useRef(false);
+  // COM-108c v2: modal de gestión de zonas.
+  const [zonasModal, setZonasModal] = useState(false);
+  const puedeGestionarZonas = seleccion?.perfil === 'SISTEMA' || seleccion?.perfil === 'ADMINISTRATIVO';
 
   const cargar = useCallback(async (silencioso = false) => {
     if (enVuelo.current) return;
@@ -232,6 +242,14 @@ export const MonitoreoMunicipalView = () => {
             title="Exportar el nivel visible a CSV">
             <Download size={14} /> Exportar CSV
           </button>
+          {/* COM-108c v2: configuración de zonas (solo SISTEMA / ADMINISTRATIVO). */}
+          {puedeGestionarZonas && (
+            <button onClick={() => setZonasModal(true)}
+              className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition-colors"
+              title="Crear zonas y asignar comedores">
+              <Settings size={14} /> Configurar zonas
+            </button>
+          )}
         </div>
       </div>
 
@@ -494,6 +512,14 @@ export const MonitoreoMunicipalView = () => {
           )}
         </>
       )}
+
+      {/* COM-108c v2: modal de gestión de zonas (crear/editar + asignar comedores). */}
+      <GestionZonasModal
+        abierto={zonasModal}
+        onCerrar={() => setZonasModal(false)}
+        usuarioId={usuario.id}
+        onCambio={() => cargar(true)}
+      />
     </div>
   );
 };
