@@ -699,7 +699,7 @@ export const api = {
     },
 
     // ==========================================
-    // COM-108a / COM-108c v2: CATÁLOGO DE ZONAS POR DISTRITO (subrutas de /comedores)
+    // COM-108a / COM-108c / COM-110: CATÁLOGO DE ZONAS POR DISTRITO
     // ==========================================
     getZonas: async (distritoId = null) => {
         const qs = new URLSearchParams();
@@ -727,13 +727,19 @@ export const api = {
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al actualizar la zona'));
         return response.json();
     },
-    // COM-108c v2: distritos que el caller puede gestionar (municipal = solo los suyos).
+    // COM-110: eliminar zona (los comedores que la usaban quedan sin zona).
+    deleteZona: async (zonaId, usuarioSolicitanteId) => {
+        const response = await fetch(`${API_BASE}/comedores/zonas/${zonaId}?usuario_solicitante_id=${usuarioSolicitanteId}`, {
+            method: 'DELETE'
+        });
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al eliminar la zona'));
+        return response.json();
+    },
     getDistritosPermitidosZonas: async (usuarioSolicitanteId) => {
         const response = await fetch(`${API_BASE}/comedores/zonas/distritos-permitidos?usuario_solicitante_id=${usuarioSolicitanteId}`);
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener los distritos permitidos'));
         return response.json();
     },
-    // COM-108c v2: asigna (o limpia con zona_id null) la zona de un comedor, por distrito.
     asignarZonaComedor: async (data) => {
         const response = await fetch(`${API_BASE}/comedores/zonas/asignar`, {
             method: 'POST',
@@ -743,7 +749,27 @@ export const api = {
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al asignar la zona al comedor'));
         return response.json();
     },
-
+    // COM-110: imagen de mapa de referencia por zona.
+    getMapaZonaUrl: (zonaId) => `${API_BASE}/comedores/zonas/${zonaId}/mapa`,
+    subirMapaZona: async (zonaId, usuarioSolicitanteId, file) => {
+        const fd = new FormData();
+        fd.append('usuario_solicitante_id', String(usuarioSolicitanteId));
+        fd.append('file', file);
+        const response = await fetch(`${API_BASE}/comedores/zonas/${zonaId}/mapa`, {
+            method: 'POST',
+            body: fd
+        });
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al subir el mapa de la zona'));
+        return response.json();
+    },
+    quitarMapaZona: async (zonaId, usuarioSolicitanteId) => {
+        const response = await fetch(`${API_BASE}/comedores/zonas/${zonaId}/mapa?usuario_solicitante_id=${usuarioSolicitanteId}`, {
+            method: 'DELETE'
+        });
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al quitar el mapa de la zona'));
+        return response.json();
+    },
+    
     // ==========================================
     // CLUSTERING K-MEANS DEL RECETARIO (COM-5 / COM-5 v4)
     // ==========================================
