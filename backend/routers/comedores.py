@@ -14,7 +14,7 @@ COM-110:
 * POST /comedores/zonas/asignar: asigna o limpia la zona de un comedor, con
   permiso por distrito (permite al municipal gestionar los de su distrito).
 
-COM-110 v3 (este archivo): SANEAMIENTO DE TIPADO (Pylance) SIN CAMBIOS DE CONTRATO.
+COM-110 v3: SANEAMIENTO DE TIPADO (Pylance) SIN CAMBIOS DE CONTRATO.
 * Parámetros opcionales de query declarados como Optional[...] en lugar de
   `str = None` / `int = None` (fix de "None is not assignable to str/int"):
   listar_comedores, listar_zonas, verificar_membresia.
@@ -22,13 +22,31 @@ COM-110 v3 (este archivo): SANEAMIENTO DE TIPADO (Pylance) SIN CAMBIOS DE CONTRA
   `data: dict` (fix de "Unknown | None" al pasar el solicitante a un parámetro int).
 * Helpers con anotaciones de entrada/salida explícitas.
 * Requiere schemas/comedor.py con `zona_id` (COM-108a) para ComedorCreate/Update.
-Ningún endpoint, clave de payload ni regla de negocio se elimina o renombra.
+
+COM-110 v4 (este archivo): FIX DEL ALCANCE MUNICIPAL EN ZONAS.
+Síntoma reportado: un usuario Administrativo (municipal) de San Juan de Lurigancho
+veía el selector con TODOS los distritos del país en lugar de cargar directamente
+el distrito de su municipalidad.
+Causa raíz: `es_administrativo_global()` devuelve True para TODO miembro del grupo
+Administrativo cuya membresía no tiene comedor_id. Como el alcance municipal se
+registra en `usuario_municipalidad` (no en `usuario_grupo.comedor_id`), TODOS los
+municipales cumplen esa condición y caían en la rama "global = todos los distritos".
+Corrección:
+* Nuevo helper `_distritos_municipales_del_usuario()`: resuelve los distritos del
+  usuario desde usuario_municipalidad activo, por FK municipalidades.distrito_id y,
+  para municipalidades legacy sin FK, por texto (distrito + provincia + departamento)
+  para evitar homónimos nacionales de distrito.
+* PRECEDENCIA en los dos helpers de alcance: Admin de Sistemas -> todos;
+  si el usuario tiene vínculo municipal -> SOLO esos distritos (aunque además figure
+  como global); sin vínculo municipal y con alcance global real -> todos; si no, ninguno.
+* La lógica anterior queda COMENTADA in situ por trazabilidad (convención del proyecto).
+Ningún endpoint, clave de payload, comentario ni regla de negocio se elimina o renombra.
 
 Uso: Registrado en main.py con prefijo /api/v1.
 Nota: las subrutas /zonas* se declaran ANTES de /{comedor_id} para que FastAPI las
 resuelva literalmente y no las interprete como un id de comedor.
-Referencia: tickets COM-21 / COM-26 / COM-27 / COM-39 / COM-44 / COM-108a /
-COM-108c / COM-110 (trazabilidad).
+Referencia: tickets COM-21 / COM-26 / COM-27 / COM-39 / COM-44 / COM-56 /
+COM-108a / COM-108c / COM-110 (trazabilidad).
 """
 
 from typing import Any, Dict, List, Optional
@@ -92,34 +110,21 @@ def _validar_permiso_admin(cur, usuario_id: int, comedor_id: int) -> None:
         )
 
 
-def _puede_gestionar_zonas_distrito(cur, usuario_id: int, distrito_id: int) -> bool:
+def _distritos_municipales_del_usuario(cur, usuario_id: int) -> List[Dict[str, Any]]:
     """
-    COM-108a: gestión del catálogo de zonas de un distrito.
-    Admin de Sistemas, Administrativo global, o Administrativo municipal cuya
-    municipalidad activa pertenezca al distrito indicado.
+    COM-110 v4 / COM-56: distritos a los que el usuario está vinculado por
+    `usuario_municipalidad` con membresía ACTIVA. Es la fuente de verdad del alcance
+    municipal (el grupo Administrativo no guarda el distrito en usuario_grupo).
+
+    Resolución en dos vías, unidas sin duplicados:
+      1) FK directa: municipalidades.distrito_id (municipalidades creadas/editadas
+         con la cascada geográfica COM-27/COM-44).
+      2) Fallback legacy por texto: para municipalidades sin distrito_id, se compara
+         distrito + provincia + departamento. Se exige la jerarquía completa porque
+         hay nombres de distrito repetidos a nivel nacional (homónimos).
+
+    Retorna lista de {id, nombre}; vacía si el usuario no tiene vínculo municipal.
     """
-    if es_admin_sistema(cur, usuario_id):
-        return True
-    if es_administrativo_global(cur, usuario_id):
-        return True
-    cur.execute(
-        """
-        SELECT 1
-        FROM usuario_municipalidad um
-        JOIN municipalidades m ON m.id = um.municipalidad_id
-        WHERE um.usuario_id = %s AND um.estado_activo = TRUE AND m.distrito_id = %s
-        LIMIT 1;
-        """,
-        (usuario_id, distrito_id),
-    )
-    return cur.fetchone() is not None
-
-
-def _distritos_permitidos_zonas(cur, usuario_id: int) -> List[Dict[str, Any]]:
-    """COM-108c: distritos gestionables por el caller (municipal = solo los suyos)."""
-    if es_admin_sistema(cur, usuario_id) or es_administrativo_global(cur, usuario_id):
-        cur.execute("SELECT id, nombre FROM distritos ORDER BY nombre;")
-        return list(cur.fetchall())
     cur.execute(
         """
         SELECT DISTINCT d.id, d.nombre
@@ -127,11 +132,79 @@ def _distritos_permitidos_zonas(cur, usuario_id: int) -> List[Dict[str, Any]]:
         JOIN municipalidades m ON m.id = um.municipalidad_id
         JOIN distritos d ON d.id = m.distrito_id
         WHERE um.usuario_id = %s AND um.estado_activo = TRUE
-        ORDER BY d.nombre;
+        UNION
+        SELECT DISTINCT d.id, d.nombre
+        FROM usuario_municipalidad um
+        JOIN municipalidades m ON m.id = um.municipalidad_id
+        JOIN provincias p ON LOWER(TRIM(p.nombre)) = LOWER(TRIM(m.provincia))
+        JOIN departamentos dp ON dp.id = p.departamento_id
+                             AND LOWER(TRIM(dp.nombre)) = LOWER(TRIM(m.departamento))
+        JOIN distritos d ON d.provincia_id = p.id
+                        AND LOWER(TRIM(d.nombre)) = LOWER(TRIM(m.distrito))
+        WHERE um.usuario_id = %s AND um.estado_activo = TRUE
+          AND m.distrito_id IS NULL
+        ORDER BY nombre;
         """,
-        (usuario_id,),
+        (usuario_id, usuario_id),
     )
     return list(cur.fetchall())
+
+
+def _puede_gestionar_zonas_distrito(cur, usuario_id: int, distrito_id: int) -> bool:
+    """
+    COM-108a + COM-110 v4: gestión del catálogo de zonas de un distrito.
+
+    PRECEDENCIA (v4):
+      1) Admin de Sistemas -> siempre.
+      2) Usuario con vínculo municipal activo -> SOLO sus distritos, aunque además
+         figure como "global" (ver causa raíz en el docstring del módulo).
+      3) Sin vínculo municipal y con alcance global real -> todos.
+      4) En cualquier otro caso -> ninguno.
+
+    COM-110 v3 (trazabilidad): orden anterior, que hacía que TODO municipal heredara
+    el alcance global y pudiera escribir zonas de cualquier distrito:
+        if es_admin_sistema(cur, usuario_id):
+            return True
+        if es_administrativo_global(cur, usuario_id):
+            return True
+        cur.execute("SELECT 1 FROM usuario_municipalidad um ... m.distrito_id = %s ...")
+        return cur.fetchone() is not None
+    """
+    if es_admin_sistema(cur, usuario_id):
+        return True
+    municipales = _distritos_municipales_del_usuario(cur, usuario_id)
+    if municipales:
+        return int(distrito_id) in {int(d["id"]) for d in municipales}
+    if es_administrativo_global(cur, usuario_id):
+        return True
+    return False
+
+
+def _distritos_permitidos_zonas(cur, usuario_id: int) -> List[Dict[str, Any]]:
+    """
+    COM-108c + COM-110 v4: distritos gestionables por el caller.
+    Un municipal con un solo distrito recibe exactamente ese distrito, de modo que
+    la vista Zonas lo carga automáticamente y no muestra el selector.
+
+    COM-110 v3 (trazabilidad): consulta anterior, con la rama global ANTES del
+    vínculo municipal (devolvía el catálogo nacional a los municipales):
+        if es_admin_sistema(cur, usuario_id) or es_administrativo_global(cur, usuario_id):
+            cur.execute("SELECT id, nombre FROM distritos ORDER BY nombre;")
+            return list(cur.fetchall())
+        cur.execute("SELECT DISTINCT d.id, d.nombre FROM usuario_municipalidad um
+                     JOIN municipalidades m ... JOIN distritos d ON d.id = m.distrito_id ...")
+        return list(cur.fetchall())
+    """
+    if es_admin_sistema(cur, usuario_id):
+        cur.execute("SELECT id, nombre FROM distritos ORDER BY nombre;")
+        return list(cur.fetchall())
+    municipales = _distritos_municipales_del_usuario(cur, usuario_id)
+    if municipales:
+        return municipales
+    if es_administrativo_global(cur, usuario_id):
+        cur.execute("SELECT id, nombre FROM distritos ORDER BY nombre;")
+        return list(cur.fetchall())
+    return []
 
 
 def _resolver_ubicacion(
@@ -223,7 +296,7 @@ class AsignarZonaInput(BaseModel):
 
 @router.get("/zonas/distritos-permitidos")
 def distritos_permitidos_zonas(usuario_solicitante_id: int, db=Depends(get_db)):
-    """COM-108c: distritos que el caller puede gestionar (municipal = solo los suyos)."""
+    """COM-108c + COM-110 v4: distritos gestionables (municipal = solo los suyos)."""
     cur = db.cursor(cursor_factory=RealDictCursor)
     try:
         return _distritos_permitidos_zonas(cur, usuario_solicitante_id)
@@ -872,6 +945,8 @@ def actualizar_comedor(comedor_id: int, data: ComedorUpdate, db=Depends(get_db))
             raise HTTPException(status_code=404, detail="Comedor no encontrado.")
         _validar_permiso_admin(cur, data.usuario_solicitante_id, comedor_id)
         crudos = data.model_dump(exclude_unset=True)
+        # COM-108a: zona_id se separa del resto para poder distinguir "no enviado"
+        # de "enviado en null" (limpiar la zona asignada al comedor).
         zona_id_presente = "zona_id" in crudos
         zona_id_valor = crudos.pop("zona_id", None)
         campos = {
@@ -889,6 +964,9 @@ def actualizar_comedor(comedor_id: int, data: ComedorUpdate, db=Depends(get_db))
         )
         actuales = cur.fetchone()
         distrito_efectivo = actuales["distrito_id"]
+        # COM-44: si cambia algún FK geográfico se resuelve la jerarquía completa
+        # (usando el valor nuevo o el actual para los que no vienen) y se refrescan
+        # los textos cache que consumen los filtros legacy del listado.
         if any(k in campos for k in ("departamento_id", "provincia_id", "distrito_id")):
             dep_id = campos.get("departamento_id", actuales["departamento_id"])
             prov_id = campos.get("provincia_id", actuales["provincia_id"])
@@ -1023,6 +1101,8 @@ def cambiar_estado_usuario(
                 status_code=400,
                 detail="No puedes desactivarte a ti mismo en este comedor.",
             )
+        # COM-21: el comedor no puede quedar sin su último administrador activo;
+        # el Admin de Sistemas sí puede forjar esa desactivación.
         if (
             not data.estado_activo
             and registro["rol"] == ROL_ADMIN_COMEDOR
@@ -1116,6 +1196,7 @@ def actualizar_directivos(
         if not _existe_comedor(cur, comedor_id):
             raise HTTPException(status_code=404, detail="Comedor no encontrado.")
         _validar_permiso_admin(cur, data.usuario_solicitante_id, comedor_id)
+        # Baja lógica de los cargos permanentes vigentes antes de reasignar.
         cur.execute(
             """
             SELECT ug.id FROM usuario_grupo ug
