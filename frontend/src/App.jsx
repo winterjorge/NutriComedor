@@ -116,9 +116,8 @@ const TABS_BASE = [
   // COM-8: propuestas del motor greedy (módulo 'propuestas')
   { id: 'propuestas', label: 'Propuestas de Menú', icon: Sparkles, color: 'emerald', modulo: 'propuestas' },
   { id: 'comedores', label: 'Comedores', icon: Store, color: 'emerald', modulo: 'comedores' },
-  // COM-110: configuración de zonas por distrito (municipal su distrito, Admin todos).
-  // Gateada por el mismo módulo del monitoreo; la vista interna valida el perfil.
-  { id: 'zonas', label: 'Configurar Zonas', icon: MapPin, color: 'blue', modulo: 'monitoreo_municipal' },
+  // COM-110: la pestaña se llama "Zonas" (ya vive dentro de Configuración).
+  { id: 'zonas', label: 'Zonas', icon: MapPin, color: 'blue', modulo: 'monitoreo_municipal' },
   { id: 'grupos', label: 'Grupos', icon: UserCog, color: 'blue', modulo: 'grupos' },
   { id: 'reportes', label: 'Reportes', icon: BarChart3, color: 'blue', modulo: 'reportes' },
   // COM-108c: monitoreo ejecutivo del día por zonas y comedores
