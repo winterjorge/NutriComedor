@@ -64,9 +64,18 @@ getCoberturaFocalizacion).
 COM-80: marcarInsumoPrincipal (PUT /ingredientes-admin/insumos/{id}/principal):
 marca el insumo canónico del ingrediente; el motor de costeo lo prefiere cuando
 tiene precio en la fecha. Ningún método existente se elimina ni se renombra.
-COM-86 (este archivo): getVentasHoy y getPadronStats aceptan parámetros opcionales
+COM-86: getVentasHoy y getPadronStats aceptan parámetros opcionales
 `fecha` (YYYY-MM-DD) y `comedor_id` para filtrar ventas y estadísticas por
 fecha y comedor. Sin parámetros, comportamiento legacy (hoy, todos los comedores).
+COM-106: getPreciosVentaVigentes acepta comedorId; getResolucionPreciosVenta;
+getHistorialPreciosVenta acepta comedor_id.
+COM-108a: bloque CATÁLOGO DE ZONAS (getZonas, createZona, updateZona).
+COM-108c: bloque MONITOREO MUNICIPAL (getMonitoreoZonas, getMonitoreoZonaDetalle,
+getMonitoreoComedorDia, getMonitoreoAlertas).
+COM-108c v2 (este archivo): se AGREGAN al bloque de zonas
+getDistritosPermitidosZonas y asignarZonaComedor (fix del error
+"getDistritosPermitidosZonas is not a function" del modal de gestión de zonas).
+Ningún método existente se elimina ni se renombra.
 */
 const API_BASE = '/api/v1';
 
@@ -468,7 +477,7 @@ export const api = {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
         });
-        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al cambiar el estado de la membresía'));
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al cambiar el estado'));
         return response.json();
     },
     getPrivilegios: async () => {
@@ -688,6 +697,79 @@ export const api = {
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener municipalidades'));
         return response.json();
     },
+
+    // ==========================================
+    // COM-108a / COM-108c / COM-110: CATÁLOGO DE ZONAS POR DISTRITO
+    // ==========================================
+    getZonas: async (distritoId = null) => {
+        const qs = new URLSearchParams();
+        if (distritoId !== null && distritoId !== undefined) qs.append('distrito_id', String(distritoId));
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        const response = await fetch(`${API_BASE}/comedores/zonas${suffix}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener las zonas'));
+        return response.json();
+    },
+    createZona: async (data) => {
+        const response = await fetch(`${API_BASE}/comedores/zonas`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+        });
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al crear la zona'));
+        return response.json();
+    },
+    updateZona: async (zonaId, data) => {
+        const response = await fetch(`${API_BASE}/comedores/zonas/${zonaId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+        });
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al actualizar la zona'));
+        return response.json();
+    },
+    // COM-110: eliminar zona (los comedores que la usaban quedan sin zona).
+    deleteZona: async (zonaId, usuarioSolicitanteId) => {
+        const response = await fetch(`${API_BASE}/comedores/zonas/${zonaId}?usuario_solicitante_id=${usuarioSolicitanteId}`, {
+            method: 'DELETE'
+        });
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al eliminar la zona'));
+        return response.json();
+    },
+    getDistritosPermitidosZonas: async (usuarioSolicitanteId) => {
+        const response = await fetch(`${API_BASE}/comedores/zonas/distritos-permitidos?usuario_solicitante_id=${usuarioSolicitanteId}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener los distritos permitidos'));
+        return response.json();
+    },
+    asignarZonaComedor: async (data) => {
+        const response = await fetch(`${API_BASE}/comedores/zonas/asignar`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data)
+        });
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al asignar la zona al comedor'));
+        return response.json();
+    },
+    // COM-110: imagen de mapa de referencia por zona.
+    getMapaZonaUrl: (zonaId) => `${API_BASE}/comedores/zonas/${zonaId}/mapa`,
+    subirMapaZona: async (zonaId, usuarioSolicitanteId, file) => {
+        const fd = new FormData();
+        fd.append('usuario_solicitante_id', String(usuarioSolicitanteId));
+        fd.append('file', file);
+        const response = await fetch(`${API_BASE}/comedores/zonas/${zonaId}/mapa`, {
+            method: 'POST',
+            body: fd
+        });
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al subir el mapa de la zona'));
+        return response.json();
+    },
+    quitarMapaZona: async (zonaId, usuarioSolicitanteId) => {
+        const response = await fetch(`${API_BASE}/comedores/zonas/${zonaId}/mapa?usuario_solicitante_id=${usuarioSolicitanteId}`, {
+            method: 'DELETE'
+        });
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al quitar el mapa de la zona'));
+        return response.json();
+    },
+    
     // ==========================================
     // CLUSTERING K-MEANS DEL RECETARIO (COM-5 / COM-5 v4)
     // ==========================================
@@ -887,17 +969,32 @@ export const api = {
         return response.json();
     },
     // ==========================================
-    // PRECIOS DE VENTA (COM-59A) — exclusivo Admin de Sistemas
+    // PRECIOS DE VENTA (COM-59A + COM-106) — global: Admin de Sistemas;
+    // precio propio de comedor: Admin de Sistemas o admin/directivo del comedor.
     // ==========================================
-    getPreciosVentaVigentes: async () => {
-        const response = await fetch(`${API_BASE}/precios-venta/vigentes`);
+    // COM-106: comedorId opcional; sin él devuelve el precio global (legacy POS/motores).
+    getPreciosVentaVigentes: async (comedorId = null) => {
+        const qs = new URLSearchParams();
+        if (comedorId !== null && comedorId !== undefined) qs.append('comedor_id', String(comedorId));
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        const response = await fetch(`${API_BASE}/precios-venta/vigentes${suffix}`);
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener los precios vigentes'));
+        return response.json();
+    },
+    // COM-106: precio + ORIGEN (comedor/global/legacy) por tipo para un comedor.
+    getResolucionPreciosVenta: async (comedorId, usuarioSolicitanteId) => {
+        const qs = new URLSearchParams({ usuario_solicitante_id: String(usuarioSolicitanteId) });
+        if (comedorId !== null && comedorId !== undefined) qs.append('comedor_id', String(comedorId));
+        const response = await fetch(`${API_BASE}/precios-venta/resolucion?${qs.toString()}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al resolver los precios por comedor'));
         return response.json();
     },
     getHistorialPreciosVenta: async (params = {}) => {
         const qs = new URLSearchParams();
         if (params.usuario_solicitante_id) qs.append('usuario_solicitante_id', params.usuario_solicitante_id);
         if (params.tipo_comensal) qs.append('tipo_comensal', params.tipo_comensal);
+        // COM-106: filtro opcional por comedor (NULL = global + todos).
+        if (params.comedor_id !== null && params.comedor_id !== undefined) qs.append('comedor_id', params.comedor_id);
         const response = await fetch(`${API_BASE}/precios-venta/historial?${qs.toString()}`);
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener el historial de precios'));
         return response.json();
@@ -1246,6 +1343,37 @@ export const api = {
         if (params.zona) qs.append('zona', params.zona);
         const response = await fetch(`${API_BASE}/reportes-municipio/cobertura?${qs}`);
         if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al generar cobertura y focalización'));
+        return response.json();
+    },
+    // ==========================================
+    // COM-108c: MONITOREO MUNICIPAL EJECUTIVO (tres niveles + alertas)
+    // ==========================================
+    getMonitoreoZonas: async (usuarioSolicitanteId, fecha = null) => {
+        const qs = new URLSearchParams({ usuario_solicitante_id: String(usuarioSolicitanteId) });
+        if (fecha) qs.append('fecha', fecha);
+        const response = await fetch(`${API_BASE}/monitoreo/zonas?${qs.toString()}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener el monitoreo por zonas'));
+        return response.json();
+    },
+    getMonitoreoZonaDetalle: async (usuarioSolicitanteId, zonaId, fecha = null) => {
+        const qs = new URLSearchParams({ usuario_solicitante_id: String(usuarioSolicitanteId) });
+        if (fecha) qs.append('fecha', fecha);
+        const response = await fetch(`${API_BASE}/monitoreo/zonas/${zonaId}?${qs.toString()}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener el detalle de la zona'));
+        return response.json();
+    },
+    getMonitoreoComedorDia: async (usuarioSolicitanteId, comedorId, fecha = null) => {
+        const qs = new URLSearchParams({ usuario_solicitante_id: String(usuarioSolicitanteId) });
+        if (fecha) qs.append('fecha', fecha);
+        const response = await fetch(`${API_BASE}/monitoreo/comedores/${comedorId}/dia?${qs.toString()}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener el día del comedor'));
+        return response.json();
+    },
+    getMonitoreoAlertas: async (usuarioSolicitanteId, fecha = null) => {
+        const qs = new URLSearchParams({ usuario_solicitante_id: String(usuarioSolicitanteId) });
+        if (fecha) qs.append('fecha', fecha);
+        const response = await fetch(`${API_BASE}/monitoreo/alertas?${qs.toString()}`);
+        if (!response.ok) throw new Error(await leerErrorSeguro(response, 'Error al obtener las alertas del día'));
         return response.json();
     },
 };

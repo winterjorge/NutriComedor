@@ -1,20 +1,20 @@
 """
 esquema_ubicaciones.py
-Objetivo: DDL del modelo de ubicación geográfica normalizada (COM-27): tablas
-          departamentos, provincias, distritos y ubigeos, y las columnas de clave
-          foránea que vinculan las tablas municipalidades y comedores a esta nueva
-          fuente única de verdad geográfica.
-Uso: Importado por db_bootstrap.py, que ejecuta `aplicar_esquema_ubicaciones(cur)`
-     DESPUÉS de crear las tablas municipalidades y comedores (ver Parte 3).
-Nota: Todas las sentencias son idempotentes (IF NOT EXISTS / ADD COLUMN IF NOT EXISTS),
-      por lo que pueden ejecutarse en cada arranque sin efectos secundarios.
-Referencia: ticket COM-27 (solo trazabilidad; los nombres obedecen a la funcionalidad).
+Objetivo: DDL del modelo de ubicación geográfica normalizada (COM-27) y del
+catálogo de ZONAS por distrito (COM-108a), incluyendo la imagen de mapa de
+referencia por zona (COM-110).
+Uso: Importado por db_bootstrap.py; aplicar_esquema_ubicaciones(cur) es idempotente.
+Historial:
+COM-27: catálogos departamentos/provincias/distritos/ubigeos + FK en municipalidades
+    y comedores.
+COM-108a: tabla zonas (distrito_id, nombre, tipo, estado_activo) + comedores.zona_id
+    + backfill idempotente desde el texto legacy.
+COM-110 (este archivo): columnas de mapa de referencia en zonas
+    (mapa_imagen BYTEA, mapa_mime, mapa_nombre). Opcionales; se sirven por endpoint
+    dedicado para no inflar los listados.
+Referencia: tickets COM-27 / COM-108a / COM-110 (trazabilidad).
 """
 
-# =========================================================================
-# DDL: Catálogo de departamentos del Perú
-# codigo = 2 primeros dígitos del ubigeo (único a nivel nacional)
-# =========================================================================
 DDL_DEPARTAMENTOS = """
 CREATE TABLE IF NOT EXISTS departamentos (
     id SERIAL PRIMARY KEY,
@@ -23,11 +23,6 @@ CREATE TABLE IF NOT EXISTS departamentos (
     fecha_registro TIMESTAMP DEFAULT CURRENT_TIMESTAMP - INTERVAL '5 hours'
 );
 """
-
-# =========================================================================
-# DDL: Catálogo de provincias (cada una pertenece a un departamento)
-# codigo = 4 primeros dígitos del ubigeo (único a nivel nacional)
-# =========================================================================
 DDL_PROVINCIAS = """
 CREATE TABLE IF NOT EXISTS provincias (
     id SERIAL PRIMARY KEY,
@@ -38,11 +33,6 @@ CREATE TABLE IF NOT EXISTS provincias (
 );
 CREATE INDEX IF NOT EXISTS idx_provincias_departamento ON provincias(departamento_id);
 """
-
-# =========================================================================
-# DDL: Catálogo de distritos (cada uno pertenece a una provincia)
-# codigo = 6 dígitos completos del ubigeo (único a nivel nacional)
-# =========================================================================
 DDL_DISTRITOS = """
 CREATE TABLE IF NOT EXISTS distritos (
     id SERIAL PRIMARY KEY,
@@ -53,11 +43,6 @@ CREATE TABLE IF NOT EXISTS distritos (
 );
 CREATE INDEX IF NOT EXISTS idx_distritos_provincia ON distritos(provincia_id);
 """
-
-# =========================================================================
-# DDL: Catálogo de ubigeos (cada uno pertenece a un distrito)
-# El ubigeo es el código oficial de 6 dígitos del distrito.
-# =========================================================================
 DDL_UBIGEOS = """
 CREATE TABLE IF NOT EXISTS ubigeos (
     id SERIAL PRIMARY KEY,
@@ -67,47 +52,80 @@ CREATE TABLE IF NOT EXISTS ubigeos (
 );
 CREATE INDEX IF NOT EXISTS idx_ubigeos_distrito ON ubigeos(distrito_id);
 """
-
-# =========================================================================
-# FK hacia la ubicación geográfica en municipalidades.
-# COM-27: Se CONSERVAN las columnas de texto libres (departamento, provincia,
-# distrito) como legado; las nuevas columnas *_id son la fuente de verdad.
-# =========================================================================
+DDL_ZONAS = """
+CREATE TABLE IF NOT EXISTS zonas (
+    id SERIAL PRIMARY KEY,
+    distrito_id INT NOT NULL REFERENCES distritos(id) ON DELETE CASCADE,
+    nombre VARCHAR(150) NOT NULL,
+    tipo VARCHAR(20) NOT NULL DEFAULT 'asentamiento'
+        CHECK (tipo IN ('asentamiento','urbanizacion')),
+    estado_activo BOOLEAN NOT NULL DEFAULT TRUE,
+    fecha_registro TIMESTAMP DEFAULT CURRENT_TIMESTAMP - INTERVAL '5 hours',
+    UNIQUE (distrito_id, nombre)
+);
+CREATE INDEX IF NOT EXISTS idx_zonas_distrito ON zonas(distrito_id);
+"""
+# COM-110: imagen de mapa de referencia (opcional) por zona.
+DDL_ZONAS_MAPA = """
+ALTER TABLE zonas
+    ADD COLUMN IF NOT EXISTS mapa_imagen BYTEA,
+    ADD COLUMN IF NOT EXISTS mapa_mime VARCHAR(60),
+    ADD COLUMN IF NOT EXISTS mapa_nombre VARCHAR(160);
+"""
+DDL_COMEDORES_ZONA_FK = """
+ALTER TABLE comedores
+    ADD COLUMN IF NOT EXISTS zona_id INT REFERENCES zonas(id);
+CREATE INDEX IF NOT EXISTS idx_comedores_zona ON comedores(zona_id);
+"""
+BACKFILL_ZONAS = [
+    """
+    INSERT INTO zonas (distrito_id, nombre, tipo)
+    SELECT DISTINCT d.id, TRIM(c.zona),
+           CASE WHEN TRIM(c.zona) ILIKE 'A.H%' OR TRIM(c.zona) ILIKE '%asentamiento%'
+                THEN 'asentamiento' ELSE 'urbanizacion' END
+    FROM comedores c
+    JOIN distritos d ON LOWER(TRIM(d.nombre)) = LOWER(TRIM(c.distrito))
+    WHERE c.zona IS NOT NULL AND TRIM(c.zona) <> ''
+    ON CONFLICT (distrito_id, nombre) DO NOTHING;
+    """,
+    """
+    UPDATE comedores c
+    SET zona_id = z.id
+    FROM zonas z
+    JOIN distritos d ON d.id = z.distrito_id
+    WHERE c.zona_id IS NULL
+      AND c.zona IS NOT NULL AND TRIM(c.zona) <> ''
+      AND LOWER(TRIM(c.zona)) = LOWER(TRIM(z.nombre))
+      AND LOWER(TRIM(c.distrito)) = LOWER(TRIM(d.nombre));
+    """,
+]
 DDL_MUNICIPALIDADES_UBICACION_FK = """
 ALTER TABLE municipalidades
-ADD COLUMN IF NOT EXISTS departamento_id INT REFERENCES departamentos(id),
-ADD COLUMN IF NOT EXISTS provincia_id INT REFERENCES provincias(id),
-ADD COLUMN IF NOT EXISTS distrito_id INT REFERENCES distritos(id),
-ADD COLUMN IF NOT EXISTS ubigeo_id INT REFERENCES ubigeos(id);
+    ADD COLUMN IF NOT EXISTS departamento_id INT REFERENCES departamentos(id),
+    ADD COLUMN IF NOT EXISTS provincia_id INT REFERENCES provincias(id),
+    ADD COLUMN IF NOT EXISTS distrito_id INT REFERENCES distritos(id),
+    ADD COLUMN IF NOT EXISTS ubigeo_id INT REFERENCES ubigeos(id);
 CREATE INDEX IF NOT EXISTS idx_municipalidades_distrito ON municipalidades(distrito_id);
 """
-
-# =========================================================================
-# FK hacia la ubicación geográfica en comedores.
-# COM-27: Se CONSERVAN las columnas de texto libres como legado; las nuevas
-# columnas *_id son la fuente de verdad.
-# =========================================================================
 DDL_COMEDORES_UBICACION_FK = """
 ALTER TABLE comedores
-ADD COLUMN IF NOT EXISTS departamento_id INT REFERENCES departamentos(id),
-ADD COLUMN IF NOT EXISTS provincia_id INT REFERENCES provincias(id),
-ADD COLUMN IF NOT EXISTS distrito_id INT REFERENCES distritos(id);
+    ADD COLUMN IF NOT EXISTS departamento_id INT REFERENCES departamentos(id),
+    ADD COLUMN IF NOT EXISTS provincia_id INT REFERENCES provincias(id),
+    ADD COLUMN IF NOT EXISTS distrito_id INT REFERENCES distritos(id);
 CREATE INDEX IF NOT EXISTS idx_comedores_distrito ON comedores(distrito_id);
 """
 
 
 def aplicar_esquema_ubicaciones(cur):
-    """
-    COM-27: Crea las tablas de ubicación geográfica y agrega las columnas FK a
-    municipalidades y comedores. Es idempotente. El caller (db_bootstrap) es
-    responsable del commit y de invocar esta función DESPUÉS de que existan las
-    tablas municipalidades y comedores.
-    """
-    # 1. Tablas del catálogo geográfico (sin dependencias previas)
+    """COM-27 + COM-108a + COM-110. Idempotente; el caller hace commit."""
     cur.execute(DDL_DEPARTAMENTOS)
     cur.execute(DDL_PROVINCIAS)
     cur.execute(DDL_DISTRITOS)
     cur.execute(DDL_UBIGEOS)
-    # 2. Columnas FK en municipalidades y comedores (requieren que esas tablas existan)
     cur.execute(DDL_MUNICIPALIDADES_UBICACION_FK)
     cur.execute(DDL_COMEDORES_UBICACION_FK)
+    cur.execute(DDL_ZONAS)
+    cur.execute(DDL_ZONAS_MAPA)
+    cur.execute(DDL_COMEDORES_ZONA_FK)
+    for sentencia in BACKFILL_ZONAS:
+        cur.execute(sentencia)
